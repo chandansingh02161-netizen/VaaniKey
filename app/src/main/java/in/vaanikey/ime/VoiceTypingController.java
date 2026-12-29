@@ -37,6 +37,7 @@ public final class VoiceTypingController {
         void onStateChanged(boolean listening, String statusMessage);
         void onRmsChanged(float normalizedLevel);
         void onPartialResult(String partialText);
+        void onRescuePartial(String partialText);
         void onFinalResult(String formattedText, String rawText);
         void onLanguageDetected(String languageTag);
         void onError(String message, boolean suggestPopupFallback);
@@ -66,13 +67,17 @@ public final class VoiceTypingController {
     private boolean enableAutoFormatting = true;
     private boolean enableAutoLangSwitch = false;
     private String activeLocale = "hi-IN";
+    private int silenceTimeoutMs = 3500;
 
-    // Multi-tier fallback state
+    // Multi-tier fallback & partial rescue state
     private boolean useMinimalIntent = false;
     private boolean useOnDeviceRecognizer = false;
     private int altEngineIndex = -1;
     private List<String> alternateEngines = new ArrayList<>();
     private int consecutiveHardErrors = 0;
+    private int sameEngineTransientRetries = 0;
+    private String lastSessionPartial = "";
+    private boolean partialRescuedOrCommitted = false;
 
     private final Runnable restartRunnable = new Runnable() {
         @Override
@@ -138,7 +143,8 @@ public final class VoiceTypingController {
             boolean preferOffline,
             boolean autoFormatting,
             boolean autoLangSwitch,
-            String engineComponentFlat) {
+            String engineComponentFlat,
+            int silenceTimeoutMs) {
         String cleanLocale = (locale != null && !locale.isEmpty()) ? locale : "hi-IN";
         String cleanEngine = engineComponentFlat != null ? engineComponentFlat : "";
 
@@ -150,6 +156,7 @@ public final class VoiceTypingController {
         this.preferOffline = preferOffline;
         this.enableAutoFormatting = autoFormatting;
         this.enableAutoLangSwitch = autoLangSwitch;
+        this.silenceTimeoutMs = Math.max(1800, Math.min(6000, silenceTimeoutMs));
 
         if (engineChanged) {
             this.preferredEngineFlat = cleanEngine;
@@ -161,6 +168,7 @@ public final class VoiceTypingController {
         }
 
         if (userWantsListening && (localeChanged || engineChanged)) {
+            rescuePartialIfAny();
             mainHandler.removeCallbacks(restartRunnable);
             destroyRecognizerOnly();
             mainHandler.postDelayed(restartRunnable, 280);
@@ -172,8 +180,20 @@ public final class VoiceTypingController {
         this.useOnDeviceRecognizer = false;
         this.altEngineIndex = -1;
         this.consecutiveHardErrors = 0;
+        this.sameEngineTransientRetries = 0;
+        this.lastSessionPartial = "";
+        this.partialRescuedOrCommitted = false;
         this.activeEngineFlat = this.preferredEngineFlat;
         this.alternateEngines.clear();
+    }
+
+    private void rescuePartialIfAny() {
+        if (!partialRescuedOrCommitted && !lastSessionPartial.isEmpty()) {
+            String rescued = lastSessionPartial;
+            partialRescuedOrCommitted = true;
+            lastSessionPartial = "";
+            listener.onRescuePartial(rescued);
+        }
     }
 
     public boolean start() {
@@ -203,6 +223,7 @@ public final class VoiceTypingController {
     public void stop() {
         userWantsListening = false;
         mainHandler.removeCallbacks(restartRunnable);
+        rescuePartialIfAny();
         cancelAndDestroy();
         listener.onRmsChanged(0f);
         listener.onStateChanged(false, "Voice paused");
@@ -211,6 +232,7 @@ public final class VoiceTypingController {
     public void destroy() {
         userWantsListening = false;
         mainHandler.removeCallbacks(restartRunnable);
+        rescuePartialIfAny();
         cancelAndDestroy();
     }
 
@@ -316,9 +338,11 @@ public final class VoiceTypingController {
                     allowed);
         }
 
-        // Pass integer values for older OEM compatibility
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500);
+        // Pass integer values for older OEM compatibility & configurable long dictation pauses
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4500);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silenceTimeoutMs);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                Math.max(1500, silenceTimeoutMs - 1000));
 
         return intent;
     }
@@ -326,11 +350,14 @@ public final class VoiceTypingController {
     private void startSessionInternal() {
         if (!userWantsListening) return;
         try {
+            lastSessionPartial = "";
+            partialRescuedOrCommitted = false;
             ensureRecognizer();
             Intent intent = buildRecognitionIntent();
             recognizer.startListening(intent);
             listener.onStateChanged(true, buildListeningLabel());
         } catch (RuntimeException e) {
+            rescuePartialIfAny();
             if (!tryAdvanceFallback("Start exception: " + e.getMessage())) {
                 userWantsListening = false;
                 listener.onError("Could not start inline mic (" + e.getMessage() + "). Tap Popup Mic below.", true);
@@ -467,6 +494,9 @@ public final class VoiceTypingController {
             listener.onRmsChanged(0f);
             if (!userWantsListening) return;
 
+            // Always save any speech recognized so far before retrying/stopping!
+            rescuePartialIfAny();
+
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 userWantsListening = false;
                 cancelAndDestroy();
@@ -474,11 +504,11 @@ public final class VoiceTypingController {
                 return;
             }
 
-            // Normal silence / no match
+            // Normal silence / pause between sentences — keep healthy recognizer alive
             if (error == SpeechRecognizer.ERROR_NO_MATCH
                     || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 if (continuousMode) {
-                    scheduleRestart(300);
+                    scheduleRestart(240);
                 } else {
                     userWantsListening = false;
                     listener.onStateChanged(false, "No speech detected. Tap mic to retry.");
@@ -486,14 +516,20 @@ public final class VoiceTypingController {
                 return;
             }
 
-            // Network offline: suggest Popup Mic / Offline mode clearly
+            // Network hiccup: retry once online if continuous, then try on-device fallback
             if (error == SpeechRecognizer.ERROR_NETWORK
                     || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+                if (sameEngineTransientRetries < 1 && continuousMode) {
+                    sameEngineTransientRetries++;
+                    cancelAndDestroy();
+                    scheduleRestart(500);
+                    return;
+                }
                 if (!useOnDeviceRecognizer && isOnDeviceAvailable(context)) {
                     useOnDeviceRecognizer = true;
                     useMinimalIntent = true;
                     cancelAndDestroy();
-                    scheduleRestart(300);
+                    scheduleRestart(350);
                     return;
                 }
                 userWantsListening = false;
@@ -502,8 +538,19 @@ public final class VoiceTypingController {
                 return;
             }
 
-            // Hard engine errors (3 AUDIO, 4 SERVER, 5 CLIENT, 8 BUSY, 10, 11, 12, 13):
-            // destroy recognizer and try next automatic fallback tier!
+            // Transient busy / client / server hiccup mid-long-dictation:
+            // retry the same healthy engine once before downgrading fallback tiers!
+            if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                    || error == SpeechRecognizer.ERROR_CLIENT
+                    || error == SpeechRecognizer.ERROR_SERVER)
+                    && sameEngineTransientRetries < 1) {
+                sameEngineTransientRetries++;
+                cancelAndDestroy();
+                scheduleRestart(550);
+                return;
+            }
+
+            // Hard engine errors: destroy recognizer and advance fallback tier
             consecutiveHardErrors++;
             if (tryAdvanceFallback(describeError(error))) {
                 return;
@@ -520,21 +567,25 @@ public final class VoiceTypingController {
             listener.onRmsChanged(0f);
             if (!userWantsListening) return;
             consecutiveHardErrors = 0;
+            sameEngineTransientRetries = 0;
 
             ArrayList<String> matches = results != null
                     ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     : null;
             if (matches != null && !matches.isEmpty() && matches.get(0) != null) {
+                partialRescuedOrCommitted = true;
+                lastSessionPartial = "";
                 String formatted = matches.get(0);
                 String raw = (matches.size() > 1 && matches.get(1) != null)
                         ? matches.get(1)
                         : formatted;
                 listener.onFinalResult(formatted, raw);
+            } else {
+                rescuePartialIfAny();
             }
 
             if (userWantsListening && continuousMode) {
-                // Slight breathing room prevents ERROR_RECOGNIZER_BUSY on Samsung/MIUI
-                scheduleRestart(320);
+                scheduleRestart(220);
             } else {
                 userWantsListening = false;
                 listener.onStateChanged(false, "Tap mic to speak");
@@ -548,7 +599,12 @@ public final class VoiceTypingController {
                     ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     : null;
             if (matches != null && !matches.isEmpty() && matches.get(0) != null) {
-                listener.onPartialResult(matches.get(0));
+                String p = matches.get(0).trim();
+                if (!p.isEmpty()) {
+                    lastSessionPartial = p;
+                    partialRescuedOrCommitted = false;
+                    listener.onPartialResult(p);
+                }
             }
         }
 

@@ -74,6 +74,7 @@ public class VaaniInputMethodService extends InputMethodService {
     private ThemePalette palette;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Deque<UndoRecord> undoStack = new ArrayDeque<>();
+    private final DictationSessionBuffer dictationBuffer = new DictationSessionBuffer();
 
     private LinearLayout rootLayout;
     private LinearLayout toolbarRow;
@@ -237,7 +238,8 @@ public class VaaniInputMethodService extends InputMethodService {
                 prefs.isPreferOffline(),
                 prefs.isAutoPunctuation(),
                 allowAutoSwitch,
-                prefs.getSpeechEngineComponent()
+                prefs.getSpeechEngineComponent(),
+                prefs.getPauseToleranceMs()
         );
     }
 
@@ -925,9 +927,38 @@ public class VaaniInputMethodService extends InputMethodService {
             }
         }
         String finalCommit = (needsLeadingSpace ? " " : "") + text;
+        ic.beginBatchEdit();
         ic.commitText(finalCommit, 1);
+        ic.finishComposingText();
+        ic.endBatchEdit();
         undoStack.push(new UndoRecord(UndoType.COMMIT, finalCommit, finalCommit.length()));
-        rebuildToolbarAndStrip();
+        // Update Undo button in-place so TalkBack focus stays steady during long dictation
+        if (toolbarUndoBtn != null) {
+            toolbarUndoBtn.setEnabled(true);
+            toolbarUndoBtn.setAlpha(1.0f);
+            toolbarUndoBtn.setContentDescription(isHindiAnn() ? "पिछला बदलाव वापस करें" : "Undo last voice action");
+        }
+    }
+
+    private void showLiveComposingPreview(String text) {
+        if (!prefs.isLiveComposingInApp() || isPasswordField) return;
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        if (text == null || text.isEmpty()) {
+            ic.setComposingText("", 1);
+            ic.finishComposingText();
+            return;
+        }
+        CharSequence before = ic.getTextBeforeCursor(2, 0);
+        boolean needsSpace = before != null && before.length() > 0
+                && !Character.isWhitespace(before.charAt(before.length() - 1));
+        ic.setComposingText((needsSpace ? " " : "") + text, 1);
+    }
+
+    private void clearComposingPreview() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        ic.finishComposingText();
     }
 
     private void commitDirectText(String text) {
@@ -989,6 +1020,7 @@ public class VaaniInputMethodService extends InputMethodService {
     }
 
     private void startVoiceIfAllowed() {
+        dictationBuffer.resetSession();
         if (voicePopupBtn != null) {
             voicePopupBtn.setText("🎙 Popup Mic (Fallback)");
             voicePopupBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 8));
@@ -1395,35 +1427,50 @@ public class VaaniInputMethodService extends InputMethodService {
 
         switch (res.action) {
             case COMMIT_TEXT:
-                commitDictatedText(res.text);
-                if (voicePreviewText != null) {
-                    voicePreviewText.setText("✓ " + res.text);
+                String deduped = dictationBuffer.deduplicateAndRecord(res.text);
+                if (!deduped.isEmpty()) {
+                    commitDictatedText(deduped);
+                    feedback.playChunkCommitCue(prefs.isSoundCuesEnabled());
+                    if (voicePreviewText != null) {
+                        voicePreviewText.setText("✓ " + deduped);
+                    }
+                } else {
+                    clearComposingPreview();
                 }
                 break;
             case DELETE_LAST_WORD:
+                clearComposingPreview();
                 deleteLastWord();
                 break;
             case CLEAR_ALL:
+                dictationBuffer.resetSession();
+                clearComposingPreview();
                 clearAllText();
                 break;
             case UNDO:
+                clearComposingPreview();
                 performUndo();
                 break;
             case NEW_LINE:
+                clearComposingPreview();
                 commitDirectText("\n");
                 break;
             case SPACE:
+                clearComposingPreview();
                 commitDirectText(" ");
                 break;
             case SEND_ACTION:
+                clearComposingPreview();
                 performImeDoneAction();
                 break;
             case SWITCH_LANGUAGE:
+                clearComposingPreview();
                 if (res.targetLanguageId != null) {
                     switchLanguage(res.targetLanguageId);
                 }
                 break;
             case SWITCH_MODE:
+                clearComposingPreview();
                 if (res.targetMode != null) {
                     prefs.setScriptMode(res.targetMode);
                     syncVoiceConfig();
@@ -1432,6 +1479,7 @@ public class VaaniInputMethodService extends InputMethodService {
                 }
                 break;
             case STOP_LISTENING:
+                clearComposingPreview();
                 voiceController.stop();
                 feedback.vibrateMicStop(prefs.isHapticEnabled());
                 feedback.playMicStopCue(prefs.isSoundCuesEnabled());
@@ -1461,15 +1509,24 @@ public class VaaniInputMethodService extends InputMethodService {
         @Override
         public void onPartialResult(String partialText) {
             lastPartialText = partialText;
+            dictationBuffer.updatePartial(partialText);
+            String preview = ScriptSeparatorEngine.process(
+                    partialText,
+                    prefs.getActiveLanguage(),
+                    prefs.getScriptMode(),
+                    prefs.getCustomDictionary(),
+                    prefs.isUsePurnaViram());
             if (voicePreviewText != null) {
-                String preview = ScriptSeparatorEngine.process(
-                        partialText,
-                        prefs.getActiveLanguage(),
-                        prefs.getScriptMode(),
-                        prefs.getCustomDictionary(),
-                        prefs.isUsePurnaViram());
                 voicePreviewText.setText(preview);
             }
+            // Write live preview straight into target app via composing span (TalkBack-safe)
+            showLiveComposingPreview(preview);
+        }
+
+        @Override
+        public void onRescuePartial(String partialText) {
+            if (partialText == null || partialText.trim().isEmpty()) return;
+            handleFinalVoiceResult(partialText, partialText);
         }
 
         @Override
@@ -1489,6 +1546,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onError(String message, boolean suggestPopupFallback) {
+            clearComposingPreview();
             feedback.vibrateError(prefs.isHapticEnabled());
             feedback.playErrorCue(prefs.isSoundCuesEnabled());
             updateVoicePanelVisualState(false, message);
@@ -1503,6 +1561,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onPermissionMissing() {
+            clearComposingPreview();
             updateVoicePanelVisualState(false, "Microphone permission required. Opening VaaniKey setup…");
             updateMicButtonOnly();
             announceSmart("Microphone permission is required for voice typing. Opening setup.");

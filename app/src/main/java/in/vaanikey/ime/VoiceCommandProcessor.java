@@ -255,13 +255,14 @@ public final class VoiceCommandProcessor {
 
         // 4. Smart on-device auto-punctuation, filler cleanup & capitalization
         if (autoPunctuation || cleanFillers) {
+            boolean addTerminal = autoPunctuation && !DictationSessionBuffer.endsIncomplete(processed);
             processed = AutoPunctuationEngine.apply(
                     processed,
                     activeLanguageId,
                     activeMode,
                     usePurnaViram,
                     cleanFillers,
-                    autoPunctuation);
+                    addTerminal);
         }
 
         // Preserve deliberate newline spacing

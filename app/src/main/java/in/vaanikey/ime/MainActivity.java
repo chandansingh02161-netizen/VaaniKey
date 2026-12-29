@@ -251,6 +251,30 @@ public class MainActivity extends Activity {
         voiceCard.addView(makeSwitch("Continuous hands-free listening",
                 "Auto-restarts mic after pauses until you tap Stop",
                 prefs.isContinuousVoice(), prefs::setContinuousVoice));
+        voiceCard.addView(makeSwitch("Live dictation text inside app",
+                "Shows words live inside the text box while speaking so long sentences don't vanish",
+                prefs.isLiveComposingInApp(), prefs::setLiveComposingInApp));
+        voiceCard.addView(subLabel("Pause Tolerance (For Long Dictation)"));
+        RadioGroup pauseGroup = new RadioGroup(this);
+        pauseGroup.setOrientation(LinearLayout.HORIZONTAL);
+        int[] pauseVals = {2200, 3500, 5500};
+        String[] pauseLabels = {"Short (2.2s)", "Normal (3.5s)", "Long (5.5s)"};
+        int curPause = prefs.getPauseToleranceMs();
+        boolean pauseMatched = false;
+        for (int i = 0; i < pauseVals.length; i++) {
+            RadioButton rb = makeRadio(pauseLabels[i], String.valueOf(pauseVals[i]));
+            if (curPause == pauseVals[i]) {
+                rb.setChecked(true);
+                pauseMatched = true;
+            }
+            pauseGroup.addView(rb);
+        }
+        if (!pauseMatched) ((RadioButton) pauseGroup.getChildAt(1)).setChecked(true);
+        pauseGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null) prefs.setPauseToleranceMs(Integer.parseInt(b.getTag().toString()));
+        });
+        voiceCard.addView(pauseGroup);
         voiceCard.addView(makeSwitch("Smart spoken punctuation",
                 "Say 'comma'/'कॉमा', 'full stop'/'पूर्ण विराम', 'question mark', 'new line'",
                 prefs.isSmartPunctuation(), prefs::setSmartPunctuation));

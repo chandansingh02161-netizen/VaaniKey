@@ -105,6 +105,14 @@ public final class FeedbackHelper {
         }
     }
 
+    public void playChunkCommitCue(boolean enabled) {
+        if (!enabled || toneGenerator == null) return;
+        try {
+            toneGenerator.startTone(ToneGenerator.TONE_PROP_BEEP2, 55);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
     public void playErrorCue(boolean enabled) {
         if (!enabled || toneGenerator == null) return;
         try {

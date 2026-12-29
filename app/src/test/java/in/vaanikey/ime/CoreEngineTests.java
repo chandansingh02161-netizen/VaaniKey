@@ -24,6 +24,7 @@ public final class CoreEngineTests {
         testAutoPunctuation();
         testExpandedHinglishDictionary();
         testVersionUtils();
+        testDictationSessionBuffer();
 
         System.out.println("=================================");
         System.out.println("Tests passed: " + passed + ", failed: " + failed);
@@ -224,6 +225,45 @@ public final class CoreEngineTests {
         assertEquals("Normalize tag", "1.2.3", VersionUtils.normalizeTag("v1.2.3"));
         assertEquals("Format KB", "97 KB", VersionUtils.formatBytes(99137));
         assertEquals("Format MB", "1.50 MB", VersionUtils.formatBytes(1572864));
+    }
+
+    private static void testDictationSessionBuffer() {
+        DictationSessionBuffer buf = new DictationSessionBuffer();
+
+        // 1. Boundary overlap deduplication across chunks
+        String c1 = buf.deduplicateAndRecord("मुझे एक अच्छा");
+        assertEquals("First chunk unchanged", "मुझे एक अच्छा", c1);
+        String c2 = buf.deduplicateAndRecord("अच्छा फोन चाहिए");
+        assertEquals("Overlapping word stripped", "फोन चाहिए", c2);
+
+        // 2. Full duplicate echo dropped
+        String echo = buf.deduplicateAndRecord("फोन चाहिए");
+        assertEquals("Exact echo chunk dropped", "", echo);
+
+        // 3. Multi-word overlap stripped
+        buf.resetSession();
+        buf.deduplicateAndRecord("I want to test long voice");
+        String eng2 = buf.deduplicateAndRecord("long voice dictation today");
+        assertEquals("Multi-word overlap stripped", "dictation today", eng2);
+
+        // 4. Partial rescue works once and never double-commits
+        buf.resetSession();
+        buf.updatePartial("मेरा लंबा वाक्य अधूरा");
+        assertTrue("Has uncommitted partial", buf.hasUncommittedPartial());
+        assertEquals("Partial rescued once", "मेरा लंबा वाक्य अधूरा", buf.consumePartialForRescue());
+        assertEquals("Second rescue is empty", "", buf.consumePartialForRescue());
+
+        // 5. Incomplete sentence ending guards prevent premature full stop / purna viram
+        assertTrue("Hindi postposition 'में' is incomplete", DictationSessionBuffer.endsIncomplete("मुझे Android phone में"));
+        assertTrue("Hindi conjunction 'और' is incomplete", DictationSessionBuffer.endsIncomplete("आप आइए और"));
+        assertTrue("English 'because' is incomplete", DictationSessionBuffer.endsIncomplete("I stopped because"));
+        assertTrue("Complete sentence is not incomplete", !DictationSessionBuffer.endsIncomplete("मुझे Android phone चाहिए"));
+
+        // 6. VoiceCommandProcessor skips premature । on incomplete mid-sentence pause
+        VoiceCommandProcessor.Result mid = VoiceCommandProcessor.processUtterance(
+                "मुझे Android phone में",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, new java.util.HashMap<>());
+        assertEquals("No premature । on incomplete chunk", "मुझे Android phone में", mid.text);
     }
 
     private static void checkCmd(

@@ -42,6 +42,10 @@ public class VoiceCaptureActivity extends Activity {
         speechIntent.putExtra(RecognizerIntent.EXTRA_PROMPT,
                 "Speak now (" + locale + ") • VaaniKey");
         speechIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2);
+        // Allow longer natural pauses during long-form dictation
+        speechIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4000);
+        speechIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500);
+        speechIntent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500);
         if (preferOffline) {
             speechIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         }

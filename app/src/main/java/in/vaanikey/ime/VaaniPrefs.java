@@ -45,6 +45,8 @@ public final class VaaniPrefs {
     private static final String KEY_SPEECH_ENGINE = "speech_engine";
     private static final String KEY_AUTO_CHECK_UPDATES = "auto_check_updates";
     private static final String KEY_LAST_UPDATE_CHECK = "last_update_check_ms";
+    private static final String KEY_LIVE_COMPOSING = "live_composing_in_app";
+    private static final String KEY_PAUSE_TOLERANCE_MS = "pause_tolerance_ms";
 
     private final SharedPreferences prefs;
 
@@ -278,6 +280,23 @@ public final class VaaniPrefs {
 
     public void setLastUpdateCheckMs(long ms) {
         prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, ms).apply();
+    }
+
+    public boolean isLiveComposingInApp() {
+        return prefs.getBoolean(KEY_LIVE_COMPOSING, true);
+    }
+
+    public void setLiveComposingInApp(boolean value) {
+        prefs.edit().putBoolean(KEY_LIVE_COMPOSING, value).apply();
+    }
+
+    public int getPauseToleranceMs() {
+        return prefs.getInt(KEY_PAUSE_TOLERANCE_MS, 3500);
+    }
+
+    public void setPauseToleranceMs(int ms) {
+        int clamped = Math.max(1800, Math.min(6000, ms));
+        prefs.edit().putInt(KEY_PAUSE_TOLERANCE_MS, clamped).apply();
     }
 
     public Map<String, String> getCustomDictionary() {
