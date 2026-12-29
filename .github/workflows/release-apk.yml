@@ -68,7 +68,7 @@ jobs:
             --java build-ci/gen \
             --min-sdk-version 24 \
             --target-sdk-version 35 \
-            --version-code 5 \
+            --version-code 6 \
             --version-name "${TAG_NAME#v}" \
             --auto-add-overlay \
             build-ci/compiled_res.zip
@@ -81,21 +81,14 @@ jobs:
           (cd build-ci/dex && zip -qj ../unsigned.apk classes*.dex)
           "${BUILD_TOOLS}/zipalign" -f -p 4 build-ci/unsigned.apk build-ci/aligned.apk
 
-          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEYSTORE_PASS:-}" ]; then
-            echo "${KEYSTORE_BASE64}" | base64 -d > build-ci/signing.jks
-            export VK_PASS="${KEYSTORE_PASS}"
-            ALIAS="vaanikey"
-          else
-            export VK_PASS="$(openssl rand -hex 16)"
-            ALIAS="androiddebugkey"
-            keytool -genkeypair \
-              -keystore build-ci/signing.jks \
-              -storepass "${VK_PASS}" \
-              -keypass "${VK_PASS}" \
-              -alias "${ALIAS}" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=VaaniKey,O=VaaniKey,C=IN" >/dev/null 2>&1
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASS:-}" ]; then
+            echo "::error::Missing VAANIKEY_KEYSTORE_BASE64 or VAANIKEY_KEYSTORE_PASS secret! Refusing to generate a random throwaway keystore (which breaks in-app updates with 'App not installed')."
+            exit 1
           fi
+          trap 'rm -f build-ci/signing.jks' EXIT
+          echo "${KEYSTORE_BASE64}" | base64 -d > build-ci/signing.jks
+          export VK_PASS="${KEYSTORE_PASS}"
+          ALIAS="vaanikey"
 
           "${BUILD_TOOLS}/apksigner" sign \
             --ks build-ci/signing.jks \
@@ -105,6 +98,8 @@ jobs:
             --out "${OUT_APK}" \
             build-ci/aligned.apk
           unset VK_PASS
+          rm -f build-ci/signing.jks
+          "${BUILD_TOOLS}/aapt2" dump badging "${OUT_APK}" | head -n 4
           "${BUILD_TOOLS}/apksigner" verify --print-certs "${OUT_APK}" | head -n 5
           sha256sum "${OUT_APK}"
           echo "OUT_APK=${OUT_APK}" >> "$GITHUB_ENV"

@@ -79,7 +79,7 @@ public class MainActivity extends Activity {
                 && AppUpdater.canInstallPackages(this)) {
             File apk = pendingDownloadedApk;
             pendingDownloadedApk = null;
-            AppUpdater.launchInstaller(this, apk);
+            verifyAndLaunchInstaller(apk, AppUpdater.RELEASES_PAGE_URL);
         }
     }
 
@@ -652,7 +652,7 @@ public class MainActivity extends Activity {
                             .show();
                     return;
                 }
-                AppUpdater.launchInstaller(MainActivity.this, apkFile);
+                verifyAndLaunchInstaller(apkFile, info.releaseUrl);
             }
 
             @Override
@@ -661,6 +661,37 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
             }
         });
+    }
+
+    private void verifyAndLaunchInstaller(File apkFile, String releaseUrl) {
+        if (isFinishing()) return;
+        AppUpdater.InstallCheckResult check = AppUpdater.verifyApkBeforeInstall(this, apkFile);
+        if (check.status == AppUpdater.InstallCheckStatus.SIGNATURE_MISMATCH) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Signing Key Mismatch (एक बार reinstall करें)")
+                    .setMessage(check.message)
+                    .setPositiveButton("Open App Info", (d, w) ->
+                            AppUpdater.openAppInfoSettings(this))
+                    .setNeutralButton("Open Release", (d, w) ->
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
+                                    releaseUrl != null && !releaseUrl.isEmpty() ? releaseUrl : AppUpdater.RELEASES_PAGE_URL))))
+                    .setNegativeButton("Close", null)
+                    .show();
+            return;
+        }
+        if (check.status != AppUpdater.InstallCheckStatus.OK) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Cannot Install Update")
+                    .setMessage(check.message)
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        try {
+            AppUpdater.launchInstaller(this, apkFile);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Could not launch installer: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void runSeparationDemo() {

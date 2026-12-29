@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -29,7 +30,7 @@ import java.util.Locale;
 
 /**
  * Checks GitHub Releases for newer VaaniKey builds, downloads the APK with
- * progress reporting, verifies its SHA-256 digest when published by GitHub,
+ * progress reporting, verifies its SHA-256 digest and signing certificate,
  * and launches Android's system package installer safely.
  */
 public final class AppUpdater {
@@ -74,6 +75,38 @@ public final class AppUpdater {
         }
     }
 
+    public enum InstallCheckStatus {
+        OK,
+        INVALID_APK,
+        PACKAGE_MISMATCH,
+        NOT_NEWER_VERSION,
+        SIGNATURE_MISMATCH
+    }
+
+    public static final class InstallCheckResult {
+        public final InstallCheckStatus status;
+        public final String message;
+        public final String installedCertShort;
+        public final String apkCertShort;
+        public final long installedVersionCode;
+        public final long apkVersionCode;
+
+        public InstallCheckResult(
+                InstallCheckStatus status,
+                String message,
+                String installedCertShort,
+                String apkCertShort,
+                long installedVersionCode,
+                long apkVersionCode) {
+            this.status = status;
+            this.message = message;
+            this.installedCertShort = installedCertShort;
+            this.apkCertShort = apkCertShort;
+            this.installedVersionCode = installedVersionCode;
+            this.apkVersionCode = apkVersionCode;
+        }
+    }
+
     public interface CheckCallback {
         void onUpdateAvailable(UpdateInfo info);
         void onUpToDate(String currentVersion);
@@ -101,6 +134,129 @@ public final class AppUpdater {
         }
     }
 
+    public static long getCurrentVersionCode(Context context) {
+        try {
+            PackageInfo pi = context.getPackageManager()
+                    .getPackageInfo(context.getPackageName(), 0);
+            return extractVersionCode(pi);
+        } catch (PackageManager.NameNotFoundException e) {
+            return 0L;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long extractVersionCode(PackageInfo pi) {
+        if (pi == null) return 0L;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return pi.getLongVersionCode();
+        }
+        return pi.versionCode;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int getSigningFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return PackageManager.GET_SIGNING_CERTIFICATES;
+        }
+        return PackageManager.GET_SIGNATURES;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static String extractCertSha256(PackageInfo pi) {
+        if (pi == null) return "";
+        try {
+            Signature sig = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && pi.signingInfo != null) {
+                Signature[] sigs = pi.signingInfo.hasMultipleSigners()
+                        ? pi.signingInfo.getApkContentsSigners()
+                        : pi.signingInfo.getSigningCertificateHistory();
+                if (sigs != null && sigs.length > 0) sig = sigs[0];
+            } else if (pi.signatures != null && pi.signatures.length > 0) {
+                sig = pi.signatures[0];
+            }
+            if (sig == null) return "";
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(sig.toByteArray());
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(String.format(Locale.ROOT, "%02x", b));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String shortCert(String hex) {
+        if (hex == null || hex.isEmpty()) return "<unknown>";
+        return hex.length() > 12 ? hex.substring(0, 12) : hex;
+    }
+
+    /**
+     * Checks package name, versionCode, and signing certificate of a downloaded APK
+     * BEFORE opening Android's package installer, preventing cryptic "App not installed" failures.
+     */
+    public static InstallCheckResult verifyApkBeforeInstall(Context context, File apkFile) {
+        PackageManager pm = context.getPackageManager();
+        String pkgName = context.getPackageName();
+        long installedCode = getCurrentVersionCode(context);
+
+        PackageInfo installedInfo;
+        String installedCert = "";
+        try {
+            installedInfo = pm.getPackageInfo(pkgName, getSigningFlags());
+            installedCert = extractCertSha256(installedInfo);
+        } catch (PackageManager.NameNotFoundException ignored) {
+        }
+
+        PackageInfo archiveInfo = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), getSigningFlags());
+        if (archiveInfo == null) {
+            VaaniLogger.error("UPDATE_VERIFY", "getPackageArchiveInfo returned null for " + apkFile.getName());
+            return new InstallCheckResult(
+                    InstallCheckStatus.INVALID_APK,
+                    "Downloaded APK could not be read. Please try downloading again.",
+                    shortCert(installedCert), "<none>", installedCode, 0L);
+        }
+
+        long apkCode = extractVersionCode(archiveInfo);
+        String apkPkg = archiveInfo.packageName != null ? archiveInfo.packageName : "";
+        String apkCert = extractCertSha256(archiveInfo);
+
+        VaaniLogger.ime("UPDATE_VERIFY", "pkg=" + apkPkg
+                + " code=" + installedCode + "->" + apkCode
+                + " certMatch=" + (!installedCert.isEmpty() && installedCert.equalsIgnoreCase(apkCert))
+                + " instCert=" + shortCert(installedCert)
+                + " apkCert=" + shortCert(apkCert));
+
+        if (!pkgName.equals(apkPkg)) {
+            return new InstallCheckResult(
+                    InstallCheckStatus.PACKAGE_MISMATCH,
+                    "Downloaded APK package (" + apkPkg + ") does not match VaaniKey (" + pkgName + ").",
+                    shortCert(installedCert), shortCert(apkCert), installedCode, apkCode);
+        }
+
+        if (apkCode <= installedCode) {
+            return new InstallCheckResult(
+                    InstallCheckStatus.NOT_NEWER_VERSION,
+                    "Downloaded APK (versionCode " + apkCode + ") is not newer than installed build (versionCode " + installedCode + ").",
+                    shortCert(installedCert), shortCert(apkCert), installedCode, apkCode);
+        }
+
+        if (!installedCert.isEmpty() && !apkCert.isEmpty() && !installedCert.equalsIgnoreCase(apkCert)) {
+            return new InstallCheckResult(
+                    InstallCheckStatus.SIGNATURE_MISMATCH,
+                    "Installed app और downloaded update के signing keys अलग हैं (old: "
+                            + shortCert(installedCert) + ", new: " + shortCert(apkCert)
+                            + ")। इसलिए Android update को \"App not installed\" कहकर रोक देगा।\n\n"
+                            + "सिर्फ़ एक बार पुराना VaaniKey uninstall करके नया APK install करें — उसके बाद सभी future in-app updates बिना uninstall किए अपने आप install होंगे।",
+                    shortCert(installedCert), shortCert(apkCert), installedCode, apkCode);
+        }
+
+        return new InstallCheckResult(
+                InstallCheckStatus.OK, "OK",
+                shortCert(installedCert), shortCert(apkCert), installedCode, apkCode);
+    }
+
     public static void checkForUpdate(Context context, CheckCallback callback) {
         final String currentVersion = getCurrentVersionName(context);
         new Thread(() -> {
@@ -116,6 +272,7 @@ public final class AppUpdater {
 
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
+                    VaaniLogger.error("UPDATE_CHECK", "HTTP " + code);
                     post(() -> callback.onError("Could not check updates (HTTP " + code + ")."));
                     return;
                 }
@@ -137,6 +294,7 @@ public final class AppUpdater {
                 String htmlUrl = json.optString("html_url", RELEASES_PAGE_URL);
 
                 if (tagName.isEmpty() || !VersionUtils.isNewerVersion(remoteVersion, currentVersion)) {
+                    VaaniLogger.ime("UPDATE_CHECK", "up-to-date cur=" + currentVersion + " remote=" + tagName);
                     post(() -> callback.onUpToDate(currentVersion));
                     return;
                 }
@@ -166,14 +324,17 @@ public final class AppUpdater {
                 }
 
                 if (apkUrl == null || apkUrl.isEmpty()) {
+                    VaaniLogger.error("UPDATE_CHECK", "Release " + tagName + " has no APK asset");
                     post(() -> callback.onError("Update " + tagName + " found, but no APK asset is attached yet."));
                     return;
                 }
 
+                VaaniLogger.ime("UPDATE_CHECK", "available cur=" + currentVersion + " remote=" + tagName + " size=" + apkSize);
                 UpdateInfo info = new UpdateInfo(
                         tagName, remoteVersion, title, notes, htmlUrl, apkName, apkUrl, apkSize, sha256);
                 post(() -> callback.onUpdateAvailable(info));
             } catch (Exception e) {
+                VaaniLogger.error("UPDATE_CHECK", "ex=" + e.getMessage());
                 post(() -> callback.onError("Update check failed: " + e.getMessage()));
             } finally {
                 if (conn != null) conn.disconnect();
@@ -211,6 +372,7 @@ public final class AppUpdater {
 
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
+                    VaaniLogger.error("UPDATE_DL", "HTTP " + code);
                     post(() -> callback.onError("Download failed (HTTP " + code + ")."));
                     return;
                 }
@@ -244,6 +406,7 @@ public final class AppUpdater {
                 if (info.expectedSha256 != null && !info.expectedSha256.isEmpty()) {
                     String actual = computeSha256(outFile);
                     if (!info.expectedSha256.equalsIgnoreCase(actual)) {
+                        VaaniLogger.error("UPDATE_DL", "SHA-256 mismatch expected=" + info.expectedSha256 + " actual=" + actual);
                         //noinspection ResultOfMethodCallIgnored
                         outFile.delete();
                         post(() -> callback.onError("Security check failed: downloaded APK checksum mismatch."));
@@ -251,9 +414,11 @@ public final class AppUpdater {
                     }
                 }
 
+                VaaniLogger.ime("UPDATE_DL", "done file=" + outFile.getName() + " bytes=" + outFile.length());
                 final File readyFile = outFile;
                 post(() -> callback.onCompleted(readyFile));
             } catch (Exception e) {
+                VaaniLogger.error("UPDATE_DL", "ex=" + e.getMessage());
                 if (outFile != null && outFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     outFile.delete();
@@ -280,12 +445,25 @@ public final class AppUpdater {
         }
     }
 
+    public static void openAppInfoSettings(Activity activity) {
+        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + activity.getPackageName()));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity.startActivity(intent);
+    }
+
     public static void launchInstaller(Activity activity, File apkFile) {
         Uri contentUri = UpdateApkProvider.getUriForApk(apkFile);
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(contentUri, "application/vnd.android.package-archive");
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        activity.startActivity(intent);
+        try {
+            VaaniLogger.ime("UPDATE_INSTALL", "launching installer for " + apkFile.getName());
+            activity.startActivity(intent);
+        } catch (RuntimeException e) {
+            VaaniLogger.error("UPDATE_INSTALL", "launch failed: " + e.getMessage());
+            throw e;
+        }
     }
 
     private static String sanitizeApkName(String name, String fallbackVersion) {
