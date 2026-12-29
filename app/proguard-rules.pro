@@ -1,0 +1,4 @@
+-keep public class in.vaanikey.ime.VaaniInputMethodService
+-keep public class in.vaanikey.ime.MainActivity
+-keep public class in.vaanikey.ime.DictionaryActivity
+-keep public class in.vaanikey.ime.CommandsGuideActivity

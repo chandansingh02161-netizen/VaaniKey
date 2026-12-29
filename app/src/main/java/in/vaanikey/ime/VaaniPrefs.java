@@ -1,0 +1,305 @@
+package in.vaanikey.ime;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Persistent preferences wrapper for VaaniKey keyboard, voice,
+ * accessibility options, and custom mixed-script dictionary.
+ */
+public final class VaaniPrefs {
+
+    private static final String PREFS_NAME = "vaanikey_prefs";
+
+    private static final String KEY_ACTIVE_LANG = "active_lang";
+    private static final String KEY_ENABLED_LANGS = "enabled_langs";
+    private static final String KEY_SCRIPT_MODE = "script_mode";
+    private static final String KEY_CONTINUOUS_VOICE = "continuous_voice";
+    private static final String KEY_SMART_PUNCT = "smart_punct";
+    private static final String KEY_VOICE_COMMANDS = "voice_commands";
+    private static final String KEY_PREFER_OFFLINE = "prefer_offline";
+    private static final String KEY_PURNA_VIRAM = "use_purna_viram";
+    private static final String KEY_SILENCE_TB_MIC = "silence_tb_mic";
+    private static final String KEY_LIFT_TO_TYPE = "lift_to_type";
+    private static final String KEY_HINDI_ANNOUNCEMENTS = "hindi_announcements";
+    private static final String KEY_HAPTIC = "haptic_enabled";
+    private static final String KEY_SOUND_CUES = "sound_cues";
+    private static final String KEY_KEY_HEIGHT_DP = "key_height_dp";
+    private static final String KEY_FONT_SIZE_SP = "font_size_sp";
+    private static final String KEY_THEME = "theme";
+    private static final String KEY_CUSTOM_DICT = "custom_dict_json";
+    private static final String KEY_SHOW_NUM_ROW = "show_num_row";
+    private static final String KEY_AUTO_PUNCT = "auto_punct";
+    private static final String KEY_CLEAN_FILLERS = "clean_fillers";
+    private static final String KEY_AUTO_LANG_SWITCH = "auto_lang_switch";
+    private static final String KEY_SPEECH_ENGINE = "speech_engine";
+
+    private final SharedPreferences prefs;
+
+    public VaaniPrefs(Context context) {
+        this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public String getActiveLanguage() {
+        return prefs.getString(KEY_ACTIVE_LANG, "hi");
+    }
+
+    public void setActiveLanguage(String langId) {
+        prefs.edit().putString(KEY_ACTIVE_LANG, langId).apply();
+    }
+
+    public List<String> getEnabledLanguages() {
+        String raw = prefs.getString(KEY_ENABLED_LANGS, "hi,en,mr");
+        List<String> result = new ArrayList<>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String part : raw.split(",")) {
+                String clean = part.trim();
+                if (!clean.isEmpty() && !result.contains(clean)) {
+                    result.add(clean);
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            result.addAll(Arrays.asList("hi", "en"));
+        }
+        return result;
+    }
+
+    public void setEnabledLanguages(List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            prefs.edit().putString(KEY_ENABLED_LANGS, "hi,en").apply();
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < ids.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(ids.get(i));
+        }
+        prefs.edit().putString(KEY_ENABLED_LANGS, sb.toString()).apply();
+        if (!ids.contains(getActiveLanguage())) {
+            setActiveLanguage(ids.get(0));
+        }
+    }
+
+    public ScriptSeparatorEngine.ScriptMode getScriptMode() {
+        return ScriptSeparatorEngine.ScriptMode.fromString(
+                prefs.getString(KEY_SCRIPT_MODE, ScriptSeparatorEngine.ScriptMode.MIXED.name()));
+    }
+
+    public void setScriptMode(ScriptSeparatorEngine.ScriptMode mode) {
+        prefs.edit().putString(KEY_SCRIPT_MODE, mode.name()).apply();
+    }
+
+    public ScriptSeparatorEngine.ScriptMode cycleScriptMode() {
+        ScriptSeparatorEngine.ScriptMode current = getScriptMode();
+        ScriptSeparatorEngine.ScriptMode next;
+        switch (current) {
+            case MIXED:
+                next = ScriptSeparatorEngine.ScriptMode.PURE_NATIVE;
+                break;
+            case PURE_NATIVE:
+                next = ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH;
+                break;
+            default:
+                next = ScriptSeparatorEngine.ScriptMode.MIXED;
+                break;
+        }
+        setScriptMode(next);
+        return next;
+    }
+
+    public boolean isContinuousVoice() {
+        return prefs.getBoolean(KEY_CONTINUOUS_VOICE, true);
+    }
+
+    public void setContinuousVoice(boolean value) {
+        prefs.edit().putBoolean(KEY_CONTINUOUS_VOICE, value).apply();
+    }
+
+    public boolean isSmartPunctuation() {
+        return prefs.getBoolean(KEY_SMART_PUNCT, true);
+    }
+
+    public void setSmartPunctuation(boolean value) {
+        prefs.edit().putBoolean(KEY_SMART_PUNCT, value).apply();
+    }
+
+    public boolean isVoiceCommandsEnabled() {
+        return prefs.getBoolean(KEY_VOICE_COMMANDS, true);
+    }
+
+    public void setVoiceCommandsEnabled(boolean value) {
+        prefs.edit().putBoolean(KEY_VOICE_COMMANDS, value).apply();
+    }
+
+    public boolean isPreferOffline() {
+        return prefs.getBoolean(KEY_PREFER_OFFLINE, false);
+    }
+
+    public void setPreferOffline(boolean value) {
+        prefs.edit().putBoolean(KEY_PREFER_OFFLINE, value).apply();
+    }
+
+    public boolean isUsePurnaViram() {
+        return prefs.getBoolean(KEY_PURNA_VIRAM, true);
+    }
+
+    public void setUsePurnaViram(boolean value) {
+        prefs.edit().putBoolean(KEY_PURNA_VIRAM, value).apply();
+    }
+
+    public boolean isSilenceTalkBackDuringMic() {
+        return prefs.getBoolean(KEY_SILENCE_TB_MIC, true);
+    }
+
+    public void setSilenceTalkBackDuringMic(boolean value) {
+        prefs.edit().putBoolean(KEY_SILENCE_TB_MIC, value).apply();
+    }
+
+    public boolean isLiftToType() {
+        return prefs.getBoolean(KEY_LIFT_TO_TYPE, false);
+    }
+
+    public void setLiftToType(boolean value) {
+        prefs.edit().putBoolean(KEY_LIFT_TO_TYPE, value).apply();
+    }
+
+    public boolean isHindiAnnouncements() {
+        return prefs.getBoolean(KEY_HINDI_ANNOUNCEMENTS, true);
+    }
+
+    public void setHindiAnnouncements(boolean value) {
+        prefs.edit().putBoolean(KEY_HINDI_ANNOUNCEMENTS, value).apply();
+    }
+
+    public boolean isHapticEnabled() {
+        return prefs.getBoolean(KEY_HAPTIC, true);
+    }
+
+    public void setHapticEnabled(boolean value) {
+        prefs.edit().putBoolean(KEY_HAPTIC, value).apply();
+    }
+
+    public boolean isSoundCuesEnabled() {
+        return prefs.getBoolean(KEY_SOUND_CUES, true);
+    }
+
+    public void setSoundCuesEnabled(boolean value) {
+        prefs.edit().putBoolean(KEY_SOUND_CUES, value).apply();
+    }
+
+    public int getKeyHeightDp() {
+        return prefs.getInt(KEY_KEY_HEIGHT_DP, 52);
+    }
+
+    public void setKeyHeightDp(int dp) {
+        prefs.edit().putInt(KEY_KEY_HEIGHT_DP, Math.max(44, Math.min(72, dp))).apply();
+    }
+
+    public int getFontSizeSp() {
+        return prefs.getInt(KEY_FONT_SIZE_SP, 19);
+    }
+
+    public void setFontSizeSp(int sp) {
+        prefs.edit().putInt(KEY_FONT_SIZE_SP, Math.max(15, Math.min(26, sp))).apply();
+    }
+
+    public boolean isShowNumberRow() {
+        return prefs.getBoolean(KEY_SHOW_NUM_ROW, true);
+    }
+
+    public void setShowNumberRow(boolean value) {
+        prefs.edit().putBoolean(KEY_SHOW_NUM_ROW, value).apply();
+    }
+
+    public String getThemeName() {
+        return prefs.getString(KEY_THEME, "LIGHT");
+    }
+
+    public void setThemeName(String theme) {
+        prefs.edit().putString(KEY_THEME, theme).apply();
+    }
+
+    public boolean isAutoPunctuation() {
+        return prefs.getBoolean(KEY_AUTO_PUNCT, true);
+    }
+
+    public void setAutoPunctuation(boolean value) {
+        prefs.edit().putBoolean(KEY_AUTO_PUNCT, value).apply();
+    }
+
+    public boolean isCleanFillers() {
+        return prefs.getBoolean(KEY_CLEAN_FILLERS, true);
+    }
+
+    public void setCleanFillers(boolean value) {
+        prefs.edit().putBoolean(KEY_CLEAN_FILLERS, value).apply();
+    }
+
+    public boolean isAutoLangSwitch() {
+        return prefs.getBoolean(KEY_AUTO_LANG_SWITCH, true);
+    }
+
+    public void setAutoLangSwitch(boolean value) {
+        prefs.edit().putBoolean(KEY_AUTO_LANG_SWITCH, value).apply();
+    }
+
+    public String getSpeechEngineComponent() {
+        return prefs.getString(KEY_SPEECH_ENGINE, "");
+    }
+
+    public void setSpeechEngineComponent(String componentFlat) {
+        prefs.edit().putString(KEY_SPEECH_ENGINE, componentFlat != null ? componentFlat : "").apply();
+    }
+
+    public Map<String, String> getCustomDictionary() {
+        Map<String, String> map = new LinkedHashMap<>();
+        String raw = prefs.getString(KEY_CUSTOM_DICT, "{}");
+        try {
+            JSONObject obj = new JSONObject(raw);
+            Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                map.put(k, obj.optString(k, ""));
+            }
+        } catch (JSONException ignored) {
+        }
+        return map;
+    }
+
+    public void putCustomWord(String source, String target) {
+        if (source == null || source.trim().isEmpty() || target == null || target.trim().isEmpty()) {
+            return;
+        }
+        Map<String, String> map = getCustomDictionary();
+        map.put(source.trim(), target.trim());
+        saveCustomDictionary(map);
+    }
+
+    public void removeCustomWord(String source) {
+        Map<String, String> map = getCustomDictionary();
+        map.remove(source);
+        saveCustomDictionary(map);
+    }
+
+    private void saveCustomDictionary(Map<String, String> map) {
+        JSONObject obj = new JSONObject();
+        try {
+            for (Map.Entry<String, String> entry : map.entrySet()) {
+                obj.put(entry.getKey(), entry.getValue());
+            }
+        } catch (JSONException ignored) {
+        }
+        prefs.edit().putString(KEY_CUSTOM_DICT, obj.toString()).apply();
+    }
+}

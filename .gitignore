@@ -1,0 +1,23 @@
+# Build artifacts
+build-cli/
+build-release/
+build-tests/
+build/
+.gradle/
+app/build/
+*.apk
+*.apk.idsig
+*.idsig
+*.aab
+*.dex
+
+# Signing keys & secrets (NEVER commit!)
+*.keystore
+*.jks
+local.properties
+keystore.properties
+
+# IDE files
+.idea/
+*.iml
+.DS_Store

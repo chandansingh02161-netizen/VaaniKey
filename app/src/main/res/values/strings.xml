@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VaaniKey</string>
+    <string name="ime_name">VaaniKey Voice Keyboard</string>
+    <string name="dictionary_title">Custom Script Dictionary</string>
+    <string name="commands_title">Voice Commands Guide</string>
+
+    <string name="subtype_en_in">English (India)</string>
+    <string name="subtype_hi_in">हिन्दी (Hindi)</string>
+    <string name="subtype_mr_in">मराठी (Marathi)</string>
+    <string name="subtype_bn_in">বাংলা (Bengali)</string>
+    <string name="subtype_ta_in">தமிழ் (Tamil)</string>
+    <string name="subtype_te_in">తెలుగు (Telugu)</string>
+    <string name="subtype_gu_in">ગુજરાતી (Gujarati)</string>
+    <string name="subtype_pa_in">ਪੰਜਾਬੀ (Punjabi)</string>
+    <string name="subtype_kn_in">ಕನ್ನಡ (Kannada)</string>
+    <string name="subtype_ml_in">മലയാളം (Malayalam)</string>
+    <string name="subtype_ur_in">اردو (Urdu)</string>
+</resources>

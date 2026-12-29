@@ -1,0 +1,1437 @@
+package in.vaanikey.ime;
+
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.inputmethodservice.InputMethodService;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.InputMethodSubtype;
+import android.widget.Button;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * VaaniKey: TalkBack-accessible multilingual Android InputMethodService with
+ * advanced continuous voice typing and automatic script separation.
+ *
+ * Every key is a real Android Button (never a canvas bitmap), guaranteeing
+ * accurate TalkBack exploration, clear contentDescriptions, focus rings,
+ * and generous touch targets.
+ */
+public class VaaniInputMethodService extends InputMethodService {
+
+    private enum KeyLayer {
+        ALPHA_NORMAL,
+        ALPHA_SHIFTED,
+        SYMBOLS_1,
+        SYMBOLS_2
+    }
+
+    private enum UndoType {
+        COMMIT,
+        REPLACE_DELETED
+    }
+
+    private static final class UndoRecord {
+        final UndoType type;
+        final String text;
+        final int length;
+
+        UndoRecord(UndoType type, String text, int length) {
+            this.type = type;
+            this.text = text;
+            this.length = length;
+        }
+    }
+
+    private VaaniPrefs prefs;
+    private FeedbackHelper feedback;
+    private VoiceTypingController voiceController;
+    private ThemePalette palette;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Deque<UndoRecord> undoStack = new ArrayDeque<>();
+
+    private LinearLayout rootLayout;
+    private LinearLayout toolbarRow;
+    private LinearLayout langChipContainer;
+    private LinearLayout keysContainer;
+    private LinearLayout voicePanel;
+
+    private Button toolbarMicBtn;
+    private Button toolbarModeBtn;
+    private Button toolbarUndoBtn;
+    private Button voiceBigMicBtn;
+    private TextView voiceStatusText;
+    private TextView voicePreviewText;
+    private TextView voiceMetaText;
+    private ProgressBar voiceLevelBar;
+
+    private PopupWindow altPopup;
+    private KeyLayer currentLayer = KeyLayer.ALPHA_NORMAL;
+    private boolean capsLock = false;
+    private boolean voicePanelVisible = false;
+    private boolean isPasswordField = false;
+    private int currentImeAction = EditorInfo.IME_ACTION_NONE;
+    private String lastPartialText = "";
+
+    private Runnable backspaceRepeatRunnable;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        prefs = new VaaniPrefs(this);
+        feedback = new FeedbackHelper(this);
+        palette = ThemePalette.forName(prefs.getThemeName());
+        voiceController = new VoiceTypingController(this, new VoiceListenerImpl());
+        syncVoiceConfig();
+    }
+
+    @Override
+    public View onCreateInputView() {
+        palette = ThemePalette.forName(prefs.getThemeName());
+
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
+        rootLayout.setBackgroundColor(palette.rootBg);
+        rootLayout.setPadding(dp(2), dp(4), dp(2), dp(6));
+        rootLayout.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        buildToolbar();
+        buildLanguageChipStrip();
+
+        keysContainer = new LinearLayout(this);
+        keysContainer.setOrientation(LinearLayout.VERTICAL);
+        rootLayout.addView(keysContainer, matchWrap());
+
+        buildVoicePanel();
+
+        rebuildAll();
+        return rootLayout;
+    }
+
+    @Override
+    public void onStartInputView(EditorInfo info, boolean restarting) {
+        super.onStartInputView(info, restarting);
+        palette = ThemePalette.forName(prefs.getThemeName());
+        isPasswordField = checkPasswordField(info);
+        currentImeAction = resolveImeAction(info);
+        syncVoiceConfig();
+
+        if (isPasswordField && voiceController.isListening()) {
+            voiceController.stop();
+        }
+        if (isPasswordField) {
+            voicePanelVisible = false;
+        }
+        if (rootLayout != null) {
+            rootLayout.setBackgroundColor(palette.rootBg);
+            rebuildAll();
+        }
+    }
+
+    @Override
+    public void onFinishInputView(boolean finishingInput) {
+        dismissAltPopup();
+        stopBackspaceRepeat();
+        if (voiceController != null && voiceController.isListening()) {
+            voiceController.stop();
+        }
+        super.onFinishInputView(finishingInput);
+    }
+
+    @Override
+    protected void onCurrentInputMethodSubtypeChanged(InputMethodSubtype newSubtype) {
+        super.onCurrentInputMethodSubtypeChanged(newSubtype);
+        if (newSubtype == null) return;
+        String extra = newSubtype.getExtraValue();
+        String langId = null;
+        if (extra != null && extra.contains("lang=")) {
+            int idx = extra.indexOf("lang=") + 5;
+            int end = extra.indexOf(',', idx);
+            langId = end > idx ? extra.substring(idx, end) : extra.substring(idx);
+        }
+        if (langId != null && !langId.isEmpty()) {
+            prefs.setActiveLanguage(langId);
+            currentLayer = KeyLayer.ALPHA_NORMAL;
+            capsLock = false;
+            syncVoiceConfig();
+            rebuildAll();
+            announceSmart("Language switched to " + LanguageProfile.getById(langId).getDisplayLabel());
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        dismissAltPopup();
+        stopBackspaceRepeat();
+        if (voiceController != null) {
+            voiceController.destroy();
+        }
+        if (feedback != null) {
+            feedback.release();
+        }
+        super.onDestroy();
+    }
+
+    private void syncVoiceConfig() {
+        LanguageProfile profile = LanguageProfile.getById(prefs.getActiveLanguage());
+        String voiceLocale = prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH
+                ? "en-IN"
+                : profile.voiceLocale;
+        boolean allowAutoSwitch = prefs.isAutoLangSwitch()
+                && prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.MIXED;
+        voiceController.configure(
+                voiceLocale,
+                prefs.isContinuousVoice(),
+                prefs.isPreferOffline(),
+                prefs.isAutoPunctuation(),
+                allowAutoSwitch,
+                prefs.getSpeechEngineComponent()
+        );
+    }
+
+    private void buildToolbar() {
+        toolbarRow = new LinearLayout(this);
+        toolbarRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolbarRow.setGravity(Gravity.CENTER_VERTICAL);
+        toolbarRow.setBackgroundColor(palette.toolbarBg);
+        toolbarRow.setPadding(dp(4), dp(4), dp(4), dp(4));
+
+        // 1. Voice Mic Button
+        toolbarMicBtn = createToolbarButton("🎤 Voice", 0, 1.35f);
+        toolbarMicBtn.setOnClickListener(v -> onMicToolbarClicked());
+        FeedbackHelper.applyActionLabels(toolbarMicBtn,
+                "Open or toggle voice typing",
+                "Start or stop microphone immediately");
+        toolbarMicBtn.setOnLongClickListener(v -> {
+            toggleVoiceImmediately();
+            return true;
+        });
+        toolbarRow.addView(toolbarMicBtn);
+
+        // 2. Script Mode Toggle (Separate vs Mixed)
+        toolbarModeBtn = createToolbarButton("", 0, 1.35f);
+        toolbarModeBtn.setOnClickListener(v -> {
+            ScriptSeparatorEngine.ScriptMode next = prefs.cycleScriptMode();
+            syncVoiceConfig();
+            rebuildToolbarAndStrip();
+            rebuildKeyboardRows();
+            updateVoicePanelMeta();
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            announceSmart(describeScriptMode(next));
+        });
+        toolbarRow.addView(toolbarModeBtn);
+
+        // 3. Undo Button
+        toolbarUndoBtn = createToolbarButton("↶ Undo", 0, 0.9f);
+        toolbarUndoBtn.setOnClickListener(v -> performUndo());
+        toolbarRow.addView(toolbarUndoBtn);
+
+        // 4. Settings Button
+        Button settingsBtn = createToolbarButton("⚙", dp(48), 0f);
+        settingsBtn.setContentDescription(isHindiAnn() ? "कीबोर्ड सेटिंग्स खोलें" : "Open VaaniKey settings");
+        settingsBtn.setOnClickListener(v -> openCompanionApp());
+        toolbarRow.addView(settingsBtn);
+
+        rootLayout.addView(toolbarRow, matchWrap());
+    }
+
+    private void buildLanguageChipStrip() {
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setBackgroundColor(palette.toolbarBg);
+        hsv.setPadding(dp(4), 0, dp(4), dp(4));
+
+        langChipContainer = new LinearLayout(this);
+        langChipContainer.setOrientation(LinearLayout.HORIZONTAL);
+        langChipContainer.setGravity(Gravity.CENTER_VERTICAL);
+        hsv.addView(langChipContainer, wrapWrap());
+
+        rootLayout.addView(hsv, matchWrap());
+    }
+
+    private void buildVoicePanel() {
+        voicePanel = new LinearLayout(this);
+        voicePanel.setOrientation(LinearLayout.VERTICAL);
+        voicePanel.setGravity(Gravity.CENTER_HORIZONTAL);
+        voicePanel.setPadding(dp(12), dp(10), dp(12), dp(8));
+        voicePanel.setBackgroundColor(palette.rootBg);
+
+        voiceStatusText = new TextView(this);
+        voiceStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        voiceStatusText.setTypeface(Typeface.DEFAULT_BOLD);
+        voiceStatusText.setGravity(Gravity.CENTER);
+        voiceStatusText.setPadding(dp(8), dp(2), dp(8), dp(2));
+        voicePanel.addView(voiceStatusText, matchWrap());
+
+        voiceMetaText = new TextView(this);
+        voiceMetaText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        voiceMetaText.setGravity(Gravity.CENTER);
+        voiceMetaText.setPadding(dp(8), dp(2), dp(8), dp(6));
+        voicePanel.addView(voiceMetaText, matchWrap());
+
+        // Live preview box
+        voicePreviewText = new TextView(this);
+        voicePreviewText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        voicePreviewText.setGravity(Gravity.CENTER);
+        voicePreviewText.setMinHeight(dp(44));
+        voicePreviewText.setMaxLines(2);
+        voicePreviewText.setEllipsize(TextUtils.TruncateAt.START);
+        voicePreviewText.setPadding(dp(12), dp(8), dp(12), dp(8));
+        // Keep silent during mic capture so TalkBack doesn't echo back into the microphone
+        voicePreviewText.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        voicePreviewText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
+        voicePanel.addView(voicePreviewText, matchWrapWithMargins(0, dp(2), 0, dp(6)));
+
+        // Animated audio level meter (purely visual — hidden from TalkBack to avoid spam)
+        voiceLevelBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        voiceLevelBar.setMax(100);
+        voiceLevelBar.setProgress(0);
+        voiceLevelBar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams meterLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
+        meterLp.setMargins(dp(16), 0, dp(16), dp(10));
+        voicePanel.addView(voiceLevelBar, meterLp);
+
+        // Huge accessible microphone toggle button
+        voiceBigMicBtn = new Button(this);
+        voiceBigMicBtn.setAllCaps(false);
+        voiceBigMicBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        voiceBigMicBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        voiceBigMicBtn.setMinHeight(dp(68));
+        voiceBigMicBtn.setOnClickListener(v -> toggleVoiceImmediately());
+        LinearLayout.LayoutParams bigMicLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(68));
+        bigMicLp.setMargins(dp(12), dp(2), dp(12), dp(10));
+        voicePanel.addView(voiceBigMicBtn, bigMicLp);
+
+        // Voice Editing Action Row 1
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.addView(createVoiceActionBtn("↶ Undo", "Undo last voice action", v -> performUndo()));
+        row1.addView(createVoiceActionBtn("⌫ Word", "Delete last word", v -> deleteLastWord()));
+        row1.addView(createVoiceActionBtn("Clear", "Clear all text in this box", v -> clearAllText()));
+        voicePanel.addView(row1, matchWrapWithMargins(0, 0, 0, dp(4)));
+
+        // Voice Editing Action Row 2
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.addView(createVoiceActionBtn("Space", "Insert space", v -> commitDirectText(" ")));
+        row2.addView(createVoiceActionBtn("↵ Line", "Insert new line", v -> commitDirectText("\n")));
+        row2.addView(createVoiceActionBtn("Send", "Send or submit", v -> performImeDoneAction()));
+        row2.addView(createVoiceActionBtn("⌨ Keys", "Back to keyboard keys", v -> showKeyboardPanel()));
+        voicePanel.addView(row2, matchWrap());
+
+        voicePanel.setVisibility(View.GONE);
+        rootLayout.addView(voicePanel, matchWrap());
+    }
+
+    private void rebuildAll() {
+        if (rootLayout == null) return;
+        toolbarRow.setBackgroundColor(palette.toolbarBg);
+        ((View) langChipContainer.getParent()).setBackgroundColor(palette.toolbarBg);
+        voicePanel.setBackgroundColor(palette.rootBg);
+
+        rebuildToolbarAndStrip();
+        rebuildKeyboardRows();
+        updateVoicePanelMeta();
+        updateVoicePanelVisualState(voiceController.isListening(),
+                voiceController.isListening() ? "Listening…" : "Tap button below to start speaking");
+
+        keysContainer.setVisibility(voicePanelVisible ? View.GONE : View.VISIBLE);
+        voicePanel.setVisibility(voicePanelVisible ? View.VISIBLE : View.GONE);
+    }
+
+    private void rebuildToolbarAndStrip() {
+        boolean listening = voiceController.isListening();
+        if (isPasswordField) {
+            toolbarMicBtn.setText("🎤 Off");
+            toolbarMicBtn.setEnabled(false);
+            toolbarMicBtn.setContentDescription("Voice typing disabled in password field for privacy");
+            toolbarMicBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 8));
+            toolbarMicBtn.setTextColor(palette.secondaryText);
+        } else {
+            toolbarMicBtn.setEnabled(true);
+            if (listening) {
+                toolbarMicBtn.setText("⏹ Stop");
+                toolbarMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 8));
+                toolbarMicBtn.setTextColor(palette.micActiveText);
+                toolbarMicBtn.setContentDescription(isHindiAnn()
+                        ? "वॉइस टाइपिंग चल रही है। रोकने के लिए डबल टैप करें।"
+                        : "Voice typing active. Double tap to stop.");
+            } else {
+                toolbarMicBtn.setText("🎤 Voice");
+                toolbarMicBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.keyBorder, 8));
+                toolbarMicBtn.setTextColor(palette.accentText);
+                toolbarMicBtn.setContentDescription(isHindiAnn()
+                        ? "वॉइस टाइपिंग खोलें।"
+                        : "Open voice typing.");
+            }
+        }
+
+        // Script Mode Button
+        LanguageProfile profile = LanguageProfile.getById(prefs.getActiveLanguage());
+        ScriptSeparatorEngine.ScriptMode mode = prefs.getScriptMode();
+        String modeLabel;
+        if (mode == ScriptSeparatorEngine.ScriptMode.MIXED) {
+            modeLabel = profile.isIndic ? "Mix: " + profile.shortLabel + "+EN" : "Mix: EN+हि";
+        } else if (mode == ScriptSeparatorEngine.ScriptMode.PURE_NATIVE) {
+            modeLabel = "Pure: " + profile.shortLabel;
+        } else {
+            modeLabel = "Pure: EN";
+        }
+        toolbarModeBtn.setText(modeLabel);
+        toolbarModeBtn.setBackground(makeKeyBg(palette.chipBg, palette.keyPressedBg, palette.keyBorder, 8));
+        toolbarModeBtn.setTextColor(palette.chipText);
+        toolbarModeBtn.setContentDescription(describeScriptMode(mode) + ". Double tap to change mode.");
+
+        // Undo Button
+        boolean hasUndo = !undoStack.isEmpty();
+        toolbarUndoBtn.setEnabled(hasUndo);
+        toolbarUndoBtn.setAlpha(hasUndo ? 1.0f : 0.45f);
+        toolbarUndoBtn.setBackground(makeKeyBg(palette.chipBg, palette.keyPressedBg, palette.keyBorder, 8));
+        toolbarUndoBtn.setTextColor(palette.chipText);
+        toolbarUndoBtn.setContentDescription(hasUndo
+                ? (isHindiAnn() ? "पिछला बदलाव वापस करें" : "Undo last voice action")
+                : (isHindiAnn() ? "वापस करने के लिए कुछ नहीं" : "Nothing to undo"));
+
+        // Settings button styling (last child of toolbarRow)
+        View settingsBtn = toolbarRow.getChildAt(toolbarRow.getChildCount() - 1);
+        if (settingsBtn instanceof Button) {
+            settingsBtn.setBackground(makeKeyBg(palette.chipBg, palette.keyPressedBg, palette.keyBorder, 8));
+            ((Button) settingsBtn).setTextColor(palette.chipText);
+        }
+
+        // Enabled Language Quick-Switch Pills
+        langChipContainer.removeAllViews();
+        List<String> enabledIds = prefs.getEnabledLanguages();
+        String activeId = prefs.getActiveLanguage();
+        for (String id : enabledIds) {
+            LanguageProfile lp = LanguageProfile.getById(id);
+            boolean selected = lp.id.equals(activeId);
+            Button chip = new Button(this);
+            chip.setAllCaps(false);
+            chip.setText(lp.nativeName);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            chip.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            chip.setMinWidth(dp(54));
+            chip.setMinimumHeight(dp(40));
+            chip.setPadding(dp(12), dp(2), dp(12), dp(2));
+            chip.setTextColor(selected ? palette.chipSelectedText : palette.chipText);
+            chip.setBackground(makeKeyBg(
+                    selected ? palette.chipSelectedBg : palette.chipBg,
+                    palette.keyPressedBg,
+                    selected ? palette.focusBorder : palette.keyBorder,
+                    18));
+            chip.setContentDescription(lp.getDisplayLabel() + (selected ? ", selected" : ", double tap to switch keyboard and voice to " + lp.englishName));
+            chip.setSelected(selected);
+            chip.setOnClickListener(v -> switchLanguage(lp.id));
+
+            LinearLayout.LayoutParams lpParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+            lpParams.setMargins(dp(3), dp(2), dp(3), dp(2));
+            langChipContainer.addView(chip, lpParams);
+        }
+    }
+
+    private void rebuildKeyboardRows() {
+        keysContainer.removeAllViews();
+        LanguageProfile profile = LanguageProfile.getById(prefs.getActiveLanguage());
+        int keyHeightPx = dp(prefs.getKeyHeightDp());
+        int fontSizeSp = prefs.getFontSizeSp();
+
+        // Optional Number Row for quick entry
+        if (prefs.isShowNumberRow()
+                && (currentLayer == KeyLayer.ALPHA_NORMAL || currentLayer == KeyLayer.ALPHA_SHIFTED)) {
+            String[] nums = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+            keysContainer.addView(buildCharRow(nums, Math.max(dp(42), (int) (keyHeightPx * 0.82f)),
+                    Math.max(15, fontSizeSp - 2), false), matchWrap());
+        }
+
+        String[][] rows;
+        switch (currentLayer) {
+            case ALPHA_SHIFTED:
+                rows = profile.shiftedRows;
+                break;
+            case SYMBOLS_1:
+                rows = LanguageProfile.SYMBOL_ROWS_PAGE_1;
+                break;
+            case SYMBOLS_2:
+                rows = LanguageProfile.SYMBOL_ROWS_PAGE_2;
+                break;
+            default:
+                rows = profile.normalRows;
+                break;
+        }
+
+        boolean isLastRowWithControls = (rows.length >= 3);
+        for (int r = 0; r < rows.length; r++) {
+            String[] keys = rows[r];
+            boolean isBottomAlphaRow = isLastRowWithControls && (r == rows.length - 1);
+
+            if (isBottomAlphaRow && currentLayer != KeyLayer.SYMBOLS_1 && currentLayer != KeyLayer.SYMBOLS_2 && !profile.isIndic && !profile.isRtl) {
+                // English QWERTY bottom row with Shift + Backspace
+                keysContainer.addView(buildControlWrappedRow(keys, keyHeightPx, fontSizeSp, profile), matchWrap());
+            } else if (isBottomAlphaRow && (currentLayer == KeyLayer.SYMBOLS_1 || currentLayer == KeyLayer.SYMBOLS_2)) {
+                // Symbol bottom row with 1/2 toggle + Backspace
+                keysContainer.addView(buildSymbolWrappedRow(keys, keyHeightPx, fontSizeSp), matchWrap());
+            } else {
+                boolean rtlRow = profile.isRtl && (currentLayer == KeyLayer.ALPHA_NORMAL || currentLayer == KeyLayer.ALPHA_SHIFTED);
+                keysContainer.addView(buildCharRow(keys, keyHeightPx, fontSizeSp, rtlRow), matchWrap());
+            }
+        }
+
+        // For Indic & Urdu layouts add a dedicated clear row with Shift/Vowels + Space-helpers + Backspace
+        if ((profile.isIndic || profile.isRtl) && (currentLayer == KeyLayer.ALPHA_NORMAL || currentLayer == KeyLayer.ALPHA_SHIFTED)) {
+            keysContainer.addView(buildIndicUtilityRow(profile, Math.max(dp(46), (int) (keyHeightPx * 0.92f)), fontSizeSp), matchWrap());
+        }
+
+        // Bottom Action Row: 123 | Globe | Space | Punct | Enter/Send
+        keysContainer.addView(buildBottomActionRow(profile, keyHeightPx), matchWrap());
+    }
+
+    private LinearLayout buildCharRow(String[] keys, int heightPx, int fontSizeSp, boolean rtl) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setLayoutDirection(rtl ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        row.setGravity(Gravity.CENTER);
+
+        for (String key : keys) {
+            Button btn = createKeyButton(key, false, 1.0f, heightPx, fontSizeSp);
+            final String charToCommit = key;
+            String spoken = LanguageProfile.getSpokenName(charToCommit, isHindiAnn());
+            btn.setContentDescription(spoken);
+
+            String[] alts = LanguageProfile.getAlternateChars(charToCommit);
+            if (alts.length > 0) {
+                FeedbackHelper.applyActionLabels(btn,
+                        "Type " + spoken,
+                        "Show alternate characters");
+                btn.setOnLongClickListener(v -> {
+                    showAlternatePopup(v, alts);
+                    return true;
+                });
+            } else {
+                FeedbackHelper.applyActionLabels(btn, "Type " + spoken, null);
+            }
+
+            btn.setOnClickListener(v -> onCharKeyPressed(charToCommit));
+            attachOptionalLiftToType(btn, () -> onCharKeyPressed(charToCommit));
+            row.addView(btn);
+        }
+        return row;
+    }
+
+    private LinearLayout buildControlWrappedRow(String[] keys, int heightPx, int fontSizeSp, LanguageProfile profile) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+
+        // Shift key
+        String shiftLabel = capsLock ? "⇪" : (currentLayer == KeyLayer.ALPHA_SHIFTED ? "⬆" : "⇧");
+        Button shiftBtn = createKeyButton(shiftLabel, true, 1.5f, heightPx, fontSizeSp);
+        shiftBtn.setContentDescription(capsLock
+                ? (isHindiAnn() ? "कैप्स लॉक चालू" : "Caps lock on")
+                : (currentLayer == KeyLayer.ALPHA_SHIFTED
+                ? (isHindiAnn() ? "शिफ्ट चालू" : "Shift on")
+                : (isHindiAnn() ? "शिफ्ट बंद" : "Shift off")));
+        shiftBtn.setOnClickListener(v -> {
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            if (capsLock) {
+                capsLock = false;
+                currentLayer = KeyLayer.ALPHA_NORMAL;
+            } else if (currentLayer == KeyLayer.ALPHA_NORMAL) {
+                currentLayer = KeyLayer.ALPHA_SHIFTED;
+            } else {
+                currentLayer = KeyLayer.ALPHA_NORMAL;
+            }
+            rebuildKeyboardRows();
+            announceSmart(capsLock ? "Caps lock on" : (currentLayer == KeyLayer.ALPHA_SHIFTED ? "Shift on" : "Shift off"));
+        });
+        shiftBtn.setOnLongClickListener(v -> {
+            capsLock = !capsLock;
+            currentLayer = capsLock ? KeyLayer.ALPHA_SHIFTED : KeyLayer.ALPHA_NORMAL;
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            rebuildKeyboardRows();
+            announceSmart(capsLock ? "Caps lock on" : "Caps lock off");
+            return true;
+        });
+        row.addView(shiftBtn);
+
+        for (String key : keys) {
+            Button btn = createKeyButton(key, false, 1.0f, heightPx, fontSizeSp);
+            String spoken = LanguageProfile.getSpokenName(key, isHindiAnn());
+            btn.setContentDescription(spoken);
+            String[] alts = LanguageProfile.getAlternateChars(key);
+            if (alts.length > 0) {
+                btn.setOnLongClickListener(v -> {
+                    showAlternatePopup(v, alts);
+                    return true;
+                });
+            }
+            btn.setOnClickListener(v -> onCharKeyPressed(key));
+            attachOptionalLiftToType(btn, () -> onCharKeyPressed(key));
+            row.addView(btn);
+        }
+
+        row.addView(buildBackspaceButton(1.5f, heightPx, fontSizeSp));
+        return row;
+    }
+
+    private LinearLayout buildSymbolWrappedRow(String[] keys, int heightPx, int fontSizeSp) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+
+        String toggleLabel = currentLayer == KeyLayer.SYMBOLS_1 ? "=<" : "123";
+        Button pageBtn = createKeyButton(toggleLabel, true, 1.4f, heightPx, Math.max(14, fontSizeSp - 3));
+        pageBtn.setContentDescription(currentLayer == KeyLayer.SYMBOLS_1 ? "More symbols" : "Numbers and common symbols");
+        pageBtn.setOnClickListener(v -> {
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            currentLayer = currentLayer == KeyLayer.SYMBOLS_1 ? KeyLayer.SYMBOLS_2 : KeyLayer.SYMBOLS_1;
+            rebuildKeyboardRows();
+        });
+        row.addView(pageBtn);
+
+        for (String key : keys) {
+            Button btn = createKeyButton(key, false, 1.0f, heightPx, fontSizeSp);
+            String spoken = LanguageProfile.getSpokenName(key, isHindiAnn());
+            btn.setContentDescription(spoken);
+            btn.setOnClickListener(v -> onCharKeyPressed(key));
+            attachOptionalLiftToType(btn, () -> onCharKeyPressed(key));
+            row.addView(btn);
+        }
+
+        row.addView(buildBackspaceButton(1.4f, heightPx, fontSizeSp));
+        return row;
+    }
+
+    private LinearLayout buildIndicUtilityRow(LanguageProfile profile, int heightPx, int fontSizeSp) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+
+        // Toggle between Consonants/Matras and Independent Vowels/Digits/Conjuncts
+        boolean isShifted = currentLayer == KeyLayer.ALPHA_SHIFTED;
+        String layerLabel = isShifted ? "क/ख" : (profile.isRtl ? "آ/؟" : "अ/आ");
+        Button layerBtn = createKeyButton(layerLabel, true, 1.7f, heightPx, Math.max(14, fontSizeSp - 2));
+        layerBtn.setContentDescription(isShifted
+                ? "Switch back to main letters"
+                : "Switch to vowels, numbers, and extra letters");
+        layerBtn.setOnClickListener(v -> {
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            currentLayer = isShifted ? KeyLayer.ALPHA_NORMAL : KeyLayer.ALPHA_SHIFTED;
+            rebuildKeyboardRows();
+            announceSmart(isShifted ? "Main letters" : "Vowels and extra characters");
+        });
+        row.addView(layerBtn);
+
+        // Quick-access marks for Indic scripts (anusvara, chandrabindu, nukta, halant/purnaviram)
+        String[] quickMarks = profile.isRtl
+                ? new String[]{"،", "؟", "!", "-"}
+                : ("hi".equals(profile.id) || "mr".equals(profile.id)
+                ? new String[]{"ं", "ँ", "़", "्", "₹"}
+                : new String[]{"ं", "ँ", "।", "₹"});
+
+        for (String mark : quickMarks) {
+            Button mBtn = createKeyButton(mark, false, 1.0f, heightPx, fontSizeSp);
+            String spoken = LanguageProfile.getSpokenName(mark, isHindiAnn());
+            mBtn.setContentDescription(spoken);
+            mBtn.setOnClickListener(v -> onCharKeyPressed(mark));
+            attachOptionalLiftToType(mBtn, () -> onCharKeyPressed(mark));
+            row.addView(mBtn);
+        }
+
+        row.addView(buildBackspaceButton(1.6f, heightPx, fontSizeSp));
+        return row;
+    }
+
+    private LinearLayout buildBottomActionRow(LanguageProfile profile, int heightPx) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+
+        boolean inSymbols = currentLayer == KeyLayer.SYMBOLS_1 || currentLayer == KeyLayer.SYMBOLS_2;
+        Button symBtn = createKeyButton(inSymbols ? "ABC" : "?123", true, 1.4f, heightPx, 15);
+        symBtn.setContentDescription(inSymbols ? "Letters keyboard" : "Numbers and symbols");
+        symBtn.setOnClickListener(v -> {
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            currentLayer = inSymbols ? KeyLayer.ALPHA_NORMAL : KeyLayer.SYMBOLS_1;
+            rebuildKeyboardRows();
+            announceSmart(inSymbols ? profile.englishName + " letters" : "Symbols and numbers");
+        });
+        row.addView(symBtn);
+
+        // Globe / Language Cycle Button
+        Button globeBtn = createKeyButton("🌐", true, 1.1f, heightPx, 18);
+        globeBtn.setContentDescription("Switch language. Double tap and hold for all keyboards.");
+        FeedbackHelper.applyActionLabels(globeBtn, "Switch to next language", "Choose system keyboard");
+        globeBtn.setOnClickListener(v -> cycleNextLanguage());
+        globeBtn.setOnLongClickListener(v -> {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showInputMethodPicker();
+            }
+            return true;
+        });
+        row.addView(globeBtn);
+
+        // Wide Space Bar showing active language & script mode
+        String modeTag = prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.MIXED
+                ? "Mix"
+                : (prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.PURE_NATIVE ? "Pure" : "EN");
+        String spaceLabel = profile.nativeName + " • " + modeTag;
+        Button spaceBtn = createKeyButton(spaceLabel, false, 4.1f, heightPx, 14);
+        spaceBtn.setContentDescription("Space, " + profile.englishName + ", " + describeScriptMode(prefs.getScriptMode()));
+        FeedbackHelper.applyActionLabels(spaceBtn, "Insert space", "Switch to next language");
+        spaceBtn.setOnClickListener(v -> {
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            commitDirectText(" ");
+        });
+        spaceBtn.setOnLongClickListener(v -> {
+            cycleNextLanguage();
+            return true;
+        });
+        row.addView(spaceBtn);
+
+        // Primary Punctuation Key (locale-aware)
+        final String primaryPunct = (profile.isIndic && prefs.isUsePurnaViram()) ? profile.purnaViram : ".";
+        Button punctBtn = createKeyButton(primaryPunct, true, 1.0f, heightPx, 20);
+        punctBtn.setContentDescription(LanguageProfile.getSpokenName(primaryPunct, isHindiAnn())
+                + ". Double tap and hold for more punctuation.");
+        punctBtn.setOnClickListener(v -> onCharKeyPressed(primaryPunct));
+        punctBtn.setOnLongClickListener(v -> {
+            showAlternatePopup(v, new String[]{",", ".", "।", "?", "!", ":", ";", "₹"});
+            return true;
+        });
+        row.addView(punctBtn);
+
+        // Dynamic Enter / Send / Search / Done Button
+        String enterLabel = getImeActionLabel(currentImeAction);
+        Button enterBtn = createKeyButton(enterLabel, true, 1.6f, heightPx, 15);
+        enterBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 8));
+        enterBtn.setTextColor(palette.accentText);
+        enterBtn.setContentDescription(getImeActionTalkBackLabel(currentImeAction));
+        enterBtn.setOnClickListener(v -> {
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            performImeDoneAction();
+        });
+        row.addView(enterBtn);
+
+        return row;
+    }
+
+    private Button buildBackspaceButton(float weight, int heightPx, int fontSizeSp) {
+        Button backBtn = createKeyButton("⌫", true, weight, heightPx, Math.max(17, fontSizeSp));
+        backBtn.setContentDescription(isHindiAnn() ? "हटाएं" : "Delete");
+        FeedbackHelper.applyActionLabels(backBtn,
+                "Delete character",
+                "Delete word or repeat delete");
+        backBtn.setOnClickListener(v -> {
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            deleteOneChar();
+        });
+        backBtn.setOnLongClickListener(v -> {
+            deleteLastWord();
+            return true;
+        });
+        backBtn.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_UP
+                    || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                stopBackspaceRepeat();
+            }
+            return false;
+        });
+        return backBtn;
+    }
+
+    private void onCharKeyPressed(String text) {
+        feedback.vibrateKey(prefs.isHapticEnabled());
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        ic.commitText(text, 1);
+
+        if (currentLayer == KeyLayer.ALPHA_SHIFTED && !capsLock
+                && !LanguageProfile.getById(prefs.getActiveLanguage()).isIndic
+                && !LanguageProfile.getById(prefs.getActiveLanguage()).isRtl) {
+            currentLayer = KeyLayer.ALPHA_NORMAL;
+            rebuildKeyboardRows();
+        }
+    }
+
+    private void deleteOneChar() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        CharSequence selected = ic.getSelectedText(0);
+        if (!TextUtils.isEmpty(selected)) {
+            ic.commitText("", 1);
+        } else {
+            ic.deleteSurroundingTextInCodePoints(1, 0);
+        }
+    }
+
+    private void deleteLastWord() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        CharSequence before = ic.getTextBeforeCursor(64, 0);
+        if (TextUtils.isEmpty(before)) {
+            deleteOneChar();
+            return;
+        }
+        String s = before.toString();
+        int end = s.length();
+        while (end > 0 && Character.isWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        int start = end;
+        while (start > 0 && !Character.isWhitespace(s.charAt(start - 1))) {
+            start--;
+        }
+        int deleteLen = s.length() - start;
+        if (deleteLen > 0) {
+            String removed = s.substring(start);
+            undoStack.push(new UndoRecord(UndoType.REPLACE_DELETED, removed, removed.length()));
+            ic.deleteSurroundingText(deleteLen, 0);
+            rebuildToolbarAndStrip();
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            announceSmart(isHindiAnn() ? "पिछला शब्द हटाया गया" : "Deleted last word");
+        }
+    }
+
+    private void clearAllText() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        CharSequence before = ic.getTextBeforeCursor(1000, 0);
+        CharSequence after = ic.getTextAfterCursor(1000, 0);
+        String combined = (before != null ? before.toString() : "")
+                + (after != null ? after.toString() : "");
+        if (!combined.isEmpty()) {
+            undoStack.push(new UndoRecord(UndoType.REPLACE_DELETED, combined, combined.length()));
+        }
+        ic.deleteSurroundingText(
+                before != null ? before.length() : 0,
+                after != null ? after.length() : 0);
+        rebuildToolbarAndStrip();
+        feedback.vibrateKey(prefs.isHapticEnabled());
+        announceSmart(isHindiAnn() ? "पूरा टेक्स्ट साफ किया गया" : "Cleared all text");
+    }
+
+    private void performUndo() {
+        if (undoStack.isEmpty()) {
+            announceSmart(isHindiAnn() ? "वापस करने के लिए कुछ नहीं है" : "Nothing to undo");
+            return;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        UndoRecord rec = undoStack.pop();
+        if (rec.type == UndoType.COMMIT) {
+            ic.deleteSurroundingText(rec.length, 0);
+        } else {
+            ic.commitText(rec.text, 1);
+        }
+        rebuildToolbarAndStrip();
+        feedback.vibrateKey(prefs.isHapticEnabled());
+        announceSmart(isHindiAnn() ? "अंडू पूरा हुआ" : "Undo complete");
+    }
+
+    private void commitDictatedText(String text) {
+        if (text == null || text.isEmpty()) return;
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+
+        // Smart space before appended text unless starting fresh or beginning with punctuation/newline
+        CharSequence before = ic.getTextBeforeCursor(2, 0);
+        boolean needsLeadingSpace = false;
+        if (before != null && before.length() > 0) {
+            char prev = before.charAt(before.length() - 1);
+            char first = text.charAt(0);
+            if (!Character.isWhitespace(prev)
+                    && first != '\n'
+                    && first != ','
+                    && first != '.'
+                    && first != '।'
+                    && first != '?'
+                    && first != '!'
+                    && first != ':'
+                    && first != ';'
+                    && first != ')') {
+                needsLeadingSpace = true;
+            }
+        }
+        String finalCommit = (needsLeadingSpace ? " " : "") + text;
+        ic.commitText(finalCommit, 1);
+        undoStack.push(new UndoRecord(UndoType.COMMIT, finalCommit, finalCommit.length()));
+        rebuildToolbarAndStrip();
+    }
+
+    private void commitDirectText(String text) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        ic.commitText(text, 1);
+        feedback.vibrateKey(prefs.isHapticEnabled());
+    }
+
+    private void performImeDoneAction() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        if (currentImeAction != EditorInfo.IME_ACTION_NONE
+                && currentImeAction != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            ic.performEditorAction(currentImeAction);
+        } else {
+            ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+            ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER));
+        }
+    }
+
+    private void onMicToolbarClicked() {
+        if (isPasswordField) {
+            announceSmart("Voice typing is disabled in password fields for privacy.");
+            return;
+        }
+        if (voiceController.isListening()) {
+            voiceController.stop();
+        } else if (!voicePanelVisible) {
+            voicePanelVisible = true;
+            keysContainer.setVisibility(View.GONE);
+            voicePanel.setVisibility(View.VISIBLE);
+            startVoiceIfAllowed();
+        } else {
+            startVoiceIfAllowed();
+        }
+        rebuildToolbarAndStrip();
+    }
+
+    private void toggleVoiceImmediately() {
+        if (isPasswordField) {
+            announceSmart("Voice typing is disabled in password fields for privacy.");
+            return;
+        }
+        if (!voicePanelVisible) {
+            voicePanelVisible = true;
+            keysContainer.setVisibility(View.GONE);
+            voicePanel.setVisibility(View.VISIBLE);
+        }
+        if (voiceController.isListening()) {
+            voiceController.stop();
+            feedback.vibrateMicStop(prefs.isHapticEnabled());
+            feedback.playMicStopCue(prefs.isSoundCuesEnabled());
+            announceSmart(isHindiAnn() ? "वॉइस टाइपिंग रुक गई" : "Voice typing stopped");
+        } else {
+            startVoiceIfAllowed();
+        }
+        rebuildToolbarAndStrip();
+    }
+
+    private void startVoiceIfAllowed() {
+        syncVoiceConfig();
+        boolean started = voiceController.start();
+        if (started) {
+            feedback.vibrateMicStart(prefs.isHapticEnabled());
+            feedback.playMicStartCue(prefs.isSoundCuesEnabled());
+            lastPartialText = "";
+            if (voicePreviewText != null) {
+                voicePreviewText.setText("Speak naturally… (e.g. \"मुझे Android phone चाहिए\")");
+            }
+        }
+    }
+
+    private void showKeyboardPanel() {
+        if (voiceController.isListening()) {
+            voiceController.stop();
+        }
+        voicePanelVisible = false;
+        voicePanel.setVisibility(View.GONE);
+        keysContainer.setVisibility(View.VISIBLE);
+        rebuildToolbarAndStrip();
+        announceSmart(isHindiAnn() ? "कीबोर्ड कीज़ चालू" : "Keyboard keys shown");
+    }
+
+    private void switchLanguage(String langId) {
+        prefs.setActiveLanguage(langId);
+        currentLayer = KeyLayer.ALPHA_NORMAL;
+        capsLock = false;
+        syncVoiceConfig();
+        rebuildAll();
+        feedback.vibrateKey(prefs.isHapticEnabled());
+        LanguageProfile lp = LanguageProfile.getById(langId);
+        announceSmart(isHindiAnn()
+                ? "भाषा बदली गई: " + lp.nativeName
+                : "Switched to " + lp.getDisplayLabel());
+    }
+
+    private void cycleNextLanguage() {
+        List<String> enabled = prefs.getEnabledLanguages();
+        if (enabled.size() <= 1) return;
+        int idx = enabled.indexOf(prefs.getActiveLanguage());
+        int nextIdx = (idx + 1) % enabled.size();
+        switchLanguage(enabled.get(nextIdx));
+    }
+
+    private void updateVoicePanelMeta() {
+        if (voiceMetaText == null) return;
+        LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
+        voiceMetaText.setText("Language: " + lp.getDisplayLabel()
+                + "  •  " + shortModeLabel(prefs.getScriptMode())
+                + (prefs.isPreferOffline() ? "  •  Offline" : ""));
+        voiceMetaText.setTextColor(palette.secondaryText);
+        voiceStatusText.setTextColor(palette.keyText);
+        voicePreviewText.setTextColor(palette.keyText);
+        voicePreviewText.setBackground(makeRoundedBg(palette.keyBg, palette.keyBorder, 10, 1));
+    }
+
+    private void updateVoicePanelVisualState(boolean listening, String status) {
+        if (voiceBigMicBtn == null || voiceStatusText == null) return;
+        voiceStatusText.setText(status);
+        if (listening) {
+            voiceBigMicBtn.setText("⏹  Tap to Stop Listening");
+            voiceBigMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 14));
+            voiceBigMicBtn.setTextColor(palette.micActiveText);
+            voiceBigMicBtn.setContentDescription("Listening actively. Double tap to stop voice typing.");
+        } else {
+            LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
+            voiceBigMicBtn.setText("🎤  Tap to Speak (" + lp.nativeName + ")");
+            voiceBigMicBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 14));
+            voiceBigMicBtn.setTextColor(palette.accentText);
+            voiceBigMicBtn.setContentDescription("Voice paused. Double tap to speak in " + lp.englishName + ".");
+        }
+    }
+
+    private void showAlternatePopup(View anchor, String[] alts) {
+        dismissAltPopup();
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.HORIZONTAL);
+        container.setPadding(dp(6), dp(6), dp(6), dp(6));
+        container.setBackground(makeRoundedBg(palette.toolbarBg, palette.focusBorder, 10, 2));
+
+        for (String alt : alts) {
+            Button b = new Button(this);
+            b.setAllCaps(false);
+            b.setText(alt);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+            b.setTextColor(palette.keyText);
+            b.setMinWidth(dp(48));
+            b.setMinimumHeight(dp(48));
+            b.setBackground(makeKeyBg(palette.keyBg, palette.keyPressedBg, palette.keyBorder, 8));
+            b.setContentDescription(LanguageProfile.getSpokenName(alt, isHindiAnn()));
+            b.setOnClickListener(v -> {
+                onCharKeyPressed(alt);
+                dismissAltPopup();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(48), dp(48));
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            container.addView(b, lp);
+        }
+
+        altPopup = new PopupWindow(container,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                true);
+        altPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        altPopup.setOutsideTouchable(true);
+        altPopup.setElevation(dp(8));
+        altPopup.showAsDropDown(anchor, 0, -anchor.getHeight() - dp(62));
+    }
+
+    private void dismissAltPopup() {
+        if (altPopup != null) {
+            try {
+                altPopup.dismiss();
+            } catch (RuntimeException ignored) {
+            }
+            altPopup = null;
+        }
+    }
+
+    private void stopBackspaceRepeat() {
+        if (backspaceRepeatRunnable != null) {
+            handler.removeCallbacks(backspaceRepeatRunnable);
+            backspaceRepeatRunnable = null;
+        }
+    }
+
+    private void openCompanionApp() {
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(intent);
+    }
+
+    private void attachOptionalLiftToType(View btn, Runnable action) {
+        btn.setOnHoverListener((v, event) -> {
+            if (!prefs.isLiftToType() || !feedback.isTalkBackActive()) {
+                return false;
+            }
+            if (event.getAction() == MotionEvent.ACTION_HOVER_EXIT) {
+                float x = event.getX();
+                float y = event.getY();
+                if (x >= 0 && x <= v.getWidth() && y >= 0 && y <= v.getHeight()) {
+                    action.run();
+                }
+            }
+            return false;
+        });
+    }
+
+    private void announceSmart(String message) {
+        if (rootLayout == null) return;
+        feedback.announce(
+                rootLayout,
+                message,
+                voiceController != null && voiceController.isListening(),
+                prefs.isSilenceTalkBackDuringMic()
+        );
+    }
+
+    private boolean isHindiAnn() {
+        return prefs.isHindiAnnouncements();
+    }
+
+    private Button createToolbarButton(String label, int fixedWidthPx, float weight) {
+        Button btn = new Button(this);
+        btn.setAllCaps(false);
+        btn.setText(label);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setMinimumHeight(dp(44));
+        btn.setPadding(dp(8), dp(2), dp(8), dp(2));
+        btn.setSingleLine(true);
+        btn.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams lp;
+        if (fixedWidthPx > 0) {
+            lp = new LinearLayout.LayoutParams(fixedWidthPx, dp(44));
+        } else {
+            lp = new LinearLayout.LayoutParams(0, dp(44), weight);
+        }
+        lp.setMargins(dp(3), 0, dp(3), 0);
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
+    private Button createKeyButton(String label, boolean isSpecial, float weight, int heightPx, int fontSizeSp) {
+        Button btn = new Button(this);
+        btn.setAllCaps(false);
+        btn.setText(label);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp);
+        btn.setPadding(0, 0, 0, 0);
+        btn.setMinimumWidth(0);
+        btn.setMinimumHeight(heightPx);
+        btn.setSingleLine(true);
+        btn.setIncludeFontPadding(false);
+        btn.setGravity(Gravity.CENTER);
+        btn.setTextColor(isSpecial ? palette.specialKeyText : palette.keyText);
+        btn.setBackground(makeKeyBg(
+                isSpecial ? palette.specialKeyBg : palette.keyBg,
+                palette.keyPressedBg,
+                palette.keyBorder,
+                7));
+        btn.setFocusable(true);
+        btn.setSoundEffectsEnabled(false);
+        btn.setHapticFeedbackEnabled(false);
+        if (isSpecial) {
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, heightPx, weight);
+        lp.setMargins(dp(2), dp(3), dp(2), dp(3));
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
+    private Button createVoiceActionBtn(String label, String contentDesc, View.OnClickListener listener) {
+        Button btn = new Button(this);
+        btn.setAllCaps(false);
+        btn.setText(label);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setTextColor(palette.specialKeyText);
+        btn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 8));
+        btn.setContentDescription(contentDesc);
+        btn.setMinHeight(dp(48));
+        btn.setOnClickListener(v -> {
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            listener.onClick(v);
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        lp.setMargins(dp(3), dp(2), dp(3), dp(2));
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
+    private StateListDrawable makeKeyBg(int normalColor, int pressedColor, int borderColor, int radiusDp) {
+        StateListDrawable sld = new StateListDrawable();
+        // Visible high-contrast focus ring for TalkBack & Switch Access
+        sld.addState(new int[]{android.R.attr.state_focused},
+                makeRoundedBg(pressedColor, palette.focusBorder, radiusDp, 3));
+        sld.addState(new int[]{android.R.attr.state_pressed},
+                makeRoundedBg(pressedColor, palette.focusBorder, radiusDp, 2));
+        sld.addState(new int[]{},
+                makeRoundedBg(normalColor, borderColor, radiusDp, 1));
+        return sld;
+    }
+
+    private GradientDrawable makeRoundedBg(int fill, int stroke, int radiusDp, int strokeDp) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.RECTANGLE);
+        gd.setColor(fill);
+        gd.setCornerRadius(dp(radiusDp));
+        gd.setStroke(dp(strokeDp), stroke);
+        return gd;
+    }
+
+    private static boolean checkPasswordField(EditorInfo info) {
+        if (info == null) return false;
+        int variation = info.inputType & InputType.TYPE_MASK_VARIATION;
+        int typeClass = info.inputType & InputType.TYPE_MASK_CLASS;
+        if (typeClass == InputType.TYPE_CLASS_TEXT) {
+            return variation == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    || variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
+        }
+        if (typeClass == InputType.TYPE_CLASS_NUMBER) {
+            return variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        }
+        return false;
+    }
+
+    private static int resolveImeAction(EditorInfo info) {
+        if (info == null) return EditorInfo.IME_ACTION_NONE;
+        if ((info.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) {
+            return EditorInfo.IME_ACTION_NONE;
+        }
+        return info.imeOptions & EditorInfo.IME_MASK_ACTION;
+    }
+
+    private String getImeActionLabel(int action) {
+        switch (action) {
+            case EditorInfo.IME_ACTION_SEND: return "Send";
+            case EditorInfo.IME_ACTION_SEARCH: return "Search";
+            case EditorInfo.IME_ACTION_GO: return "Go";
+            case EditorInfo.IME_ACTION_NEXT: return "Next";
+            case EditorInfo.IME_ACTION_DONE: return "Done";
+            default: return "↵";
+        }
+    }
+
+    private String getImeActionTalkBackLabel(int action) {
+        switch (action) {
+            case EditorInfo.IME_ACTION_SEND: return "Send";
+            case EditorInfo.IME_ACTION_SEARCH: return "Search";
+            case EditorInfo.IME_ACTION_GO: return "Go";
+            case EditorInfo.IME_ACTION_NEXT: return "Next field";
+            case EditorInfo.IME_ACTION_DONE: return "Done";
+            default: return isHindiAnn() ? "नई लाइन" : "New line";
+        }
+    }
+
+    private String describeScriptMode(ScriptSeparatorEngine.ScriptMode mode) {
+        switch (mode) {
+            case MIXED:
+                return isHindiAnn()
+                        ? "मिक्स स्क्रिप्ट मोड: भारतीय शब्द अपनी भाषा में और अंग्रेजी शब्द English में"
+                        : "Mixed script mode: native words in native script and English words in Latin script";
+            case PURE_NATIVE:
+                return isHindiAnn()
+                        ? "शुद्ध भाषा मोड: केवल चुनी हुई भाषा की लिपि"
+                        : "Pure native mode: strictly selected language script";
+            default:
+                return isHindiAnn()
+                        ? "केवल अंग्रेजी मोड"
+                        : "Pure English mode";
+        }
+    }
+
+    private String shortModeLabel(ScriptSeparatorEngine.ScriptMode mode) {
+        switch (mode) {
+            case MIXED: return "Mixed Script";
+            case PURE_NATIVE: return "Pure Native";
+            default: return "English Only";
+        }
+    }
+
+    private LinearLayout.LayoutParams matchWrap() {
+        return new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private LinearLayout.LayoutParams wrapWrap() {
+        return new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+
+    private LinearLayout.LayoutParams matchWrapWithMargins(int l, int t, int r, int b) {
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.setMargins(l, t, r, b);
+        return lp;
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+    }
+
+    private final class VoiceListenerImpl implements VoiceTypingController.Listener {
+
+        @Override
+        public void onStateChanged(boolean listening, String statusMessage) {
+            updateVoicePanelVisualState(listening, statusMessage);
+            rebuildToolbarAndStrip();
+        }
+
+        @Override
+        public void onRmsChanged(float normalizedLevel) {
+            if (voiceLevelBar != null) {
+                voiceLevelBar.setProgress(Math.round(normalizedLevel * 100f));
+            }
+        }
+
+        @Override
+        public void onPartialResult(String partialText) {
+            lastPartialText = partialText;
+            if (voicePreviewText != null) {
+                String preview = ScriptSeparatorEngine.process(
+                        partialText,
+                        prefs.getActiveLanguage(),
+                        prefs.getScriptMode(),
+                        prefs.getCustomDictionary(),
+                        prefs.isUsePurnaViram());
+                voicePreviewText.setText(preview);
+            }
+        }
+
+        @Override
+        public void onFinalResult(String formattedText, String rawText) {
+            Map<String, String> customDict = prefs.getCustomDictionary();
+
+            // Check raw unformatted utterance first for spoken control/edit commands
+            VoiceCommandProcessor.Result rawCheck = VoiceCommandProcessor.processUtterance(
+                    rawText,
+                    prefs.getActiveLanguage(),
+                    prefs.getScriptMode(),
+                    prefs.isVoiceCommandsEnabled(),
+                    false,
+                    prefs.isUsePurnaViram(),
+                    false,
+                    false,
+                    customDict);
+
+            VoiceCommandProcessor.Result res;
+            if (rawCheck.action != VoiceCommandProcessor.Action.COMMIT_TEXT
+                    && rawCheck.action != VoiceCommandProcessor.Action.NONE) {
+                res = rawCheck;
+            } else {
+                res = VoiceCommandProcessor.processUtterance(
+                        formattedText,
+                        prefs.getActiveLanguage(),
+                        prefs.getScriptMode(),
+                        prefs.isVoiceCommandsEnabled(),
+                        prefs.isSmartPunctuation(),
+                        prefs.isUsePurnaViram(),
+                        prefs.isAutoPunctuation(),
+                        prefs.isCleanFillers(),
+                        customDict);
+            }
+
+            switch (res.action) {
+                case COMMIT_TEXT:
+                    commitDictatedText(res.text);
+                    if (voicePreviewText != null) {
+                        voicePreviewText.setText("✓ " + res.text);
+                    }
+                    break;
+                case DELETE_LAST_WORD:
+                    deleteLastWord();
+                    break;
+                case CLEAR_ALL:
+                    clearAllText();
+                    break;
+                case UNDO:
+                    performUndo();
+                    break;
+                case NEW_LINE:
+                    commitDirectText("\n");
+                    break;
+                case SPACE:
+                    commitDirectText(" ");
+                    break;
+                case SEND_ACTION:
+                    performImeDoneAction();
+                    break;
+                case SWITCH_LANGUAGE:
+                    if (res.targetLanguageId != null) {
+                        switchLanguage(res.targetLanguageId);
+                    }
+                    break;
+                case SWITCH_MODE:
+                    if (res.targetMode != null) {
+                        prefs.setScriptMode(res.targetMode);
+                        syncVoiceConfig();
+                        rebuildAll();
+                        announceSmart(res.feedback);
+                    }
+                    break;
+                case STOP_LISTENING:
+                    voiceController.stop();
+                    feedback.vibrateMicStop(prefs.isHapticEnabled());
+                    feedback.playMicStopCue(prefs.isSoundCuesEnabled());
+                    announceSmart(res.feedback);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        @Override
+        public void onLanguageDetected(String languageTag) {
+            if (voiceMetaText != null && languageTag != null && !languageTag.isEmpty()) {
+                LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
+                voiceMetaText.setText("Detected: " + languageTag
+                        + "  •  " + lp.nativeName
+                        + "  •  " + shortModeLabel(prefs.getScriptMode()));
+            }
+        }
+
+        @Override
+        public void onError(String message, boolean recoverable) {
+            feedback.vibrateError(prefs.isHapticEnabled());
+            feedback.playErrorCue(prefs.isSoundCuesEnabled());
+            updateVoicePanelVisualState(false, message);
+            rebuildToolbarAndStrip();
+            announceSmart(message);
+        }
+
+        @Override
+        public void onPermissionMissing() {
+            updateVoicePanelVisualState(false, "Microphone permission required. Opening VaaniKey setup…");
+            rebuildToolbarAndStrip();
+            announceSmart("Microphone permission is required for voice typing. Opening setup.");
+            openCompanionApp();
+        }
+    }
+}
