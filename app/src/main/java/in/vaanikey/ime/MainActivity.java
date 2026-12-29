@@ -2,6 +2,7 @@ package in.vaanikey.ime;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -11,6 +12,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -27,6 +29,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
@@ -34,6 +37,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -44,6 +48,7 @@ public class MainActivity extends Activity {
 
     private static final int REQ_RECORD_AUDIO = 1001;
     private static final int REQ_VOICE_TEST = 1002;
+    private static final long AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L; // 12 hours
 
     private VaaniPrefs prefs;
     private TextView micStatusBadge;
@@ -52,18 +57,28 @@ public class MainActivity extends Activity {
     private Button micActionBtn;
     private EditText testPad;
     private TextView demoPreview;
+    private TextView updateStatusText;
+    private Button checkUpdateBtn;
+    private File pendingDownloadedApk;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new VaaniPrefs(this);
         buildUi();
+        maybeAutoCheckUpdates();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refreshSetupStatus();
+        if (pendingDownloadedApk != null && pendingDownloadedApk.exists()
+                && AppUpdater.canInstallPackages(this)) {
+            File apk = pendingDownloadedApk;
+            pendingDownloadedApk = null;
+            AppUpdater.launchInstaller(this, apk);
+        }
     }
 
     @Override
@@ -414,8 +429,186 @@ public class MainActivity extends Activity {
         toolsCard.addView(cmdBtn, matchWrapMargin(0, 0, 0, dp(4)));
         content.addView(toolsCard, cardLp());
 
+        // 8. In-App Updates Card (powered by GitHub Releases)
+        LinearLayout updateCard = createCard(Color.WHITE, Color.parseColor("#D0DCE2"));
+        updateCard.addView(sectionHeading("8. App Updates (इन-ऐप अपडेट)"));
+
+        String curVer = AppUpdater.getCurrentVersionName(this);
+        updateStatusText = new TextView(this);
+        updateStatusText.setText("Installed Version: v" + curVer + "  •  Ready to check updates");
+        updateStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        updateStatusText.setTextColor(Color.parseColor("#334E58"));
+        updateStatusText.setPadding(0, dp(2), 0, dp(8));
+        updateCard.addView(updateStatusText);
+
+        checkUpdateBtn = primaryButton("Check for Updates Now", v -> runUpdateCheck(true));
+        updateCard.addView(checkUpdateBtn, matchWrapMargin(0, dp(2), 0, dp(8)));
+
+        updateCard.addView(makeSwitch("Auto-check updates when app opens",
+                "Checks GitHub Releases once every 12 hours (zero background battery drain)",
+                prefs.isAutoCheckUpdates(), prefs::setAutoCheckUpdates));
+
+        Button releasesBtn = secondaryButton("Open GitHub Releases Page", v -> {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.RELEASES_PAGE_URL)));
+        });
+        updateCard.addView(releasesBtn, matchWrapMargin(0, dp(4), 0, dp(2)));
+        content.addView(updateCard, cardLp());
+
         scroll.addView(content);
         setContentView(scroll);
+    }
+
+    private void maybeAutoCheckUpdates() {
+        if (!prefs.isAutoCheckUpdates()) return;
+        long now = System.currentTimeMillis();
+        if (now - prefs.getLastUpdateCheckMs() >= AUTO_CHECK_INTERVAL_MS) {
+            runUpdateCheck(false);
+        }
+    }
+
+    private void runUpdateCheck(boolean manual) {
+        if (checkUpdateBtn != null) {
+            checkUpdateBtn.setEnabled(false);
+            checkUpdateBtn.setText("Checking…");
+        }
+        if (updateStatusText != null) {
+            updateStatusText.setText("Checking GitHub Releases for new version…");
+            updateStatusText.setTextColor(Color.parseColor("#334E58"));
+        }
+        AppUpdater.checkForUpdate(this, new AppUpdater.CheckCallback() {
+            @Override
+            public void onUpdateAvailable(AppUpdater.UpdateInfo info) {
+                prefs.setLastUpdateCheckMs(System.currentTimeMillis());
+                if (checkUpdateBtn != null) {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("Check for Updates Now");
+                }
+                if (updateStatusText != null) {
+                    updateStatusText.setText("Update Available: " + info.tagName
+                            + " (" + VersionUtils.formatBytes(info.apkSizeBytes) + ")!");
+                    updateStatusText.setTextColor(Color.parseColor("#15803D"));
+                    updateStatusText.announceForAccessibility("VaaniKey update " + info.tagName + " is available.");
+                }
+                showUpdateAvailableDialog(info);
+            }
+
+            @Override
+            public void onUpToDate(String currentVersion) {
+                prefs.setLastUpdateCheckMs(System.currentTimeMillis());
+                if (checkUpdateBtn != null) {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("Check for Updates Now");
+                }
+                if (updateStatusText != null) {
+                    updateStatusText.setText("Up to date ✓  (v" + currentVersion + ")");
+                    updateStatusText.setTextColor(Color.parseColor("#15803D"));
+                }
+                if (manual) {
+                    Toast.makeText(MainActivity.this,
+                            "You are on the latest version (v" + currentVersion + ").",
+                            Toast.LENGTH_SHORT).show();
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                if (checkUpdateBtn != null) {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("Check for Updates Now");
+                }
+                if (updateStatusText != null) {
+                    updateStatusText.setText(message);
+                    updateStatusText.setTextColor(Color.parseColor("#B45309"));
+                }
+                if (manual) {
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+    }
+
+    private void showUpdateAvailableDialog(AppUpdater.UpdateInfo info) {
+        if (isFinishing()) return;
+        String sizeStr = info.apkSizeBytes > 0 ? VersionUtils.formatBytes(info.apkSizeBytes) : "Unknown size";
+        String body = (info.notes != null && !info.notes.trim().isEmpty())
+                ? info.notes.trim()
+                : "New improvements and bug fixes.";
+        if (body.length() > 700) {
+            body = body.substring(0, 700) + "…";
+        }
+        String message = "New version: " + info.tagName + " (" + sizeStr + ")\n\n" + body;
+
+        new AlertDialog.Builder(this)
+                .setTitle("VaaniKey Update Available")
+                .setMessage(message)
+                .setPositiveButton("Download & Install", (d, w) -> startApkDownload(info))
+                .setNeutralButton("Open Page", (d, w) ->
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl))))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    private void startApkDownload(AppUpdater.UpdateInfo info) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(10));
+
+        TextView msg = new TextView(this);
+        msg.setText("Downloading " + info.tagName + "…");
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        box.addView(msg);
+
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams lp = matchWrapMargin(0, dp(12), 0, dp(4));
+        box.addView(bar, lp);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Downloading Update")
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        dialog.show();
+
+        AppUpdater.downloadApk(this, info, new AppUpdater.DownloadCallback() {
+            @Override
+            public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+                if (percent >= 0) {
+                    bar.setProgress(percent);
+                    msg.setText("Downloading " + info.tagName + " (" + percent + "%) • "
+                            + VersionUtils.formatBytes(downloadedBytes));
+                } else {
+                    msg.setText("Downloading " + info.tagName + " • "
+                            + VersionUtils.formatBytes(downloadedBytes));
+                }
+            }
+
+            @Override
+            public void onCompleted(File apkFile) {
+                if (dialog.isShowing()) dialog.dismiss();
+                if (!AppUpdater.canInstallPackages(MainActivity.this)) {
+                    pendingDownloadedApk = apkFile;
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Allow App Updates")
+                            .setMessage("To install the downloaded update (" + info.tagName
+                                    + "), please allow VaaniKey to install unknown apps, then return here.")
+                            .setPositiveButton("Open Settings", (d, w) ->
+                                    AppUpdater.openUnknownSourcesSettings(MainActivity.this))
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                    return;
+                }
+                AppUpdater.launchInstaller(MainActivity.this, apkFile);
+            }
+
+            @Override
+            public void onError(String message) {
+                if (dialog.isShowing()) dialog.dismiss();
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private void runSeparationDemo() {

@@ -23,6 +23,7 @@ public final class CoreEngineTests {
         testTalkBackCharNames();
         testAutoPunctuation();
         testExpandedHinglishDictionary();
+        testVersionUtils();
 
         System.out.println("=================================");
         System.out.println("Tests passed: " + passed + ", failed: " + failed);
@@ -211,6 +212,18 @@ public final class CoreEngineTests {
         );
         assertTrue("Built-in dictionary should have 550+ entries",
                 ScriptSeparatorEngine.getBuiltInDictionarySize() >= 550);
+    }
+
+    private static void testVersionUtils() {
+        assertTrue("1.1.0 newer than 1.0.1", VersionUtils.isNewerVersion("v1.1.0", "1.0.1"));
+        assertTrue("1.0.2 newer than 1.0.1", VersionUtils.isNewerVersion("1.0.2", "1.0.1"));
+        assertTrue("2.0.0 newer than 1.9.9", VersionUtils.isNewerVersion("v2.0.0", "1.9.9"));
+        assertTrue("1.1.0 not newer than 1.1.0", !VersionUtils.isNewerVersion("v1.1.0", "1.1.0"));
+        assertTrue("1.0.0 not newer than 1.1.0", !VersionUtils.isNewerVersion("v1.0.0", "1.1.0"));
+        assertTrue("1.1.0-beta not newer than 1.1.0", !VersionUtils.isNewerVersion("v1.1.0-beta", "1.1.0"));
+        assertEquals("Normalize tag", "1.2.3", VersionUtils.normalizeTag("v1.2.3"));
+        assertEquals("Format KB", "97 KB", VersionUtils.formatBytes(99137));
+        assertEquals("Format MB", "1.50 MB", VersionUtils.formatBytes(1572864));
     }
 
     private static void checkCmd(

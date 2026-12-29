@@ -43,6 +43,8 @@ public final class VaaniPrefs {
     private static final String KEY_CLEAN_FILLERS = "clean_fillers";
     private static final String KEY_AUTO_LANG_SWITCH = "auto_lang_switch";
     private static final String KEY_SPEECH_ENGINE = "speech_engine";
+    private static final String KEY_AUTO_CHECK_UPDATES = "auto_check_updates";
+    private static final String KEY_LAST_UPDATE_CHECK = "last_update_check_ms";
 
     private final SharedPreferences prefs;
 
@@ -260,6 +262,22 @@ public final class VaaniPrefs {
 
     public void setSpeechEngineComponent(String componentFlat) {
         prefs.edit().putString(KEY_SPEECH_ENGINE, componentFlat != null ? componentFlat : "").apply();
+    }
+
+    public boolean isAutoCheckUpdates() {
+        return prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true);
+    }
+
+    public void setAutoCheckUpdates(boolean value) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, value).apply();
+    }
+
+    public long getLastUpdateCheckMs() {
+        return prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L);
+    }
+
+    public void setLastUpdateCheckMs(long ms) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, ms).apply();
     }
 
     public Map<String, String> getCustomDictionary() {

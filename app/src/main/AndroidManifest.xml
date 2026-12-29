@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Required on Android 11+ (API 30+) to bind system SpeechRecognizer and voice dialog -->
     <queries>
@@ -59,6 +60,13 @@
             android:exported="false"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Read-only ContentProvider for in-app APK updates -->
+        <provider
+            android:name=".UpdateApkProvider"
+            android:authorities="in.vaanikey.ime.updateprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <!-- System Input Method Service (VaaniKey Multilingual Voice Keyboard) -->
         <service
