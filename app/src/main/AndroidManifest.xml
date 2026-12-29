@@ -60,6 +60,14 @@
             android:label="@string/logs_title"
             android:parentActivityName=".MainActivity" />
 
+        <!-- Focused Gboard-style Settings Category Activity -->
+        <activity
+            android:name=".SettingsCategoryActivity"
+            android:exported="false"
+            android:label="@string/settings_title"
+            android:parentActivityName=".MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Transparent Foreground Popup Mic Fallback (works on all OEM ROMs) -->
         <activity
             android:name=".VoiceCaptureActivity"

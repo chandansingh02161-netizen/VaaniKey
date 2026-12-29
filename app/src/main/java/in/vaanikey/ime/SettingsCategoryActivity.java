@@ -1,0 +1,828 @@
+package in.vaanikey.ime;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.text.InputType;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Focused Gboard-style settings sub-screen hosting one organized category at a time:
+ *   languages | preferences | theme | voice | accessibility | test_pad | updates
+ */
+public class SettingsCategoryActivity extends Activity {
+
+    public static final String EXTRA_CATEGORY = "extra_category";
+
+    public static final String CAT_LANGUAGES = "languages";
+    public static final String CAT_PREFERENCES = "preferences";
+    public static final String CAT_THEME = "theme";
+    public static final String CAT_VOICE = "voice";
+    public static final String CAT_ACCESSIBILITY = "accessibility";
+    public static final String CAT_TEST_PAD = "test_pad";
+    public static final String CAT_UPDATES = "updates";
+
+    private static final int REQ_VOICE_TEST = 2001;
+
+    private VaaniPrefs prefs;
+    private String category;
+
+    // Test pad references
+    private EditText testPad;
+    private TextView demoPreview;
+
+    // Update page references
+    private TextView updateStatusText;
+    private Button checkUpdateBtn;
+    private static File pendingDownloadedApk;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = new VaaniPrefs(this);
+        VaaniLogger.init(this);
+        category = getIntent() != null ? getIntent().getStringExtra(EXTRA_CATEGORY) : CAT_PREFERENCES;
+        if (category == null) category = CAT_PREFERENCES;
+        buildScreen();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        VaaniLogger.syncPrefs(prefs);
+        if (pendingDownloadedApk != null && pendingDownloadedApk.exists()
+                && AppUpdater.canInstallPackages(this)) {
+            File apk = pendingDownloadedApk;
+            pendingDownloadedApk = null;
+            verifyAndLaunchInstaller(this, apk, AppUpdater.RELEASES_PAGE_URL);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VOICE_TEST) {
+            ArrayList<String> results = (data != null)
+                    ? data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    : null;
+            float[] scores = (data != null)
+                    ? data.getFloatArrayExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES)
+                    : null;
+            VaaniLogger.popup("TEST_RESULT", "resultCode=" + resultCode
+                    + " candidates=" + VaaniLogger.describeCandidates(results, scores, false));
+
+            if (resultCode == RESULT_OK && results != null && !results.isEmpty() && results.get(0) != null) {
+                String raw = results.get(0);
+                VoiceCommandProcessor.Result res = VoiceCommandProcessor.processUtterance(
+                        raw,
+                        prefs.getActiveLanguage(),
+                        prefs.getScriptMode(),
+                        true,
+                        prefs.isSmartPunctuation(),
+                        prefs.isUsePurnaViram(),
+                        prefs.isAutoPunctuation(),
+                        prefs.isCleanFillers(),
+                        prefs.getCustomDictionary());
+                String out = (res.text != null && !res.text.isEmpty()) ? res.text : raw;
+                VaaniLogger.text("TEST_PIPELINE", "raw=" + VaaniLogger.describeText(raw, false)
+                        + " out=" + VaaniLogger.describeText(out, false));
+                if (testPad != null) testPad.setText(out);
+                if (demoPreview != null) {
+                    demoPreview.setText("Spoken (raw):\n" + raw + "\n\nProcessed output:\n" + out);
+                }
+                Toast.makeText(this, "Voice test captured!", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void buildScreen() {
+        String title;
+        String subtitle;
+        switch (category) {
+            case CAT_LANGUAGES:
+                title = "Languages";
+                subtitle = "Active keyboard, script mode & 11 layouts";
+                break;
+            case CAT_THEME:
+                title = "Theme";
+                subtitle = "Keyboard contrast & color style";
+                break;
+            case CAT_VOICE:
+                title = "Voice typing";
+                subtitle = "Accuracy, punctuation, commands & engine";
+                break;
+            case CAT_ACCESSIBILITY:
+                title = "Accessibility & TalkBack";
+                subtitle = "Screen reader comfort & spoken guides";
+                break;
+            case CAT_TEST_PAD:
+                title = "Test keyboard";
+                subtitle = "Try typing, voice input & script separation";
+                break;
+            case CAT_UPDATES:
+                title = "App updates";
+                subtitle = "Check, download & verify official releases";
+                break;
+            default:
+                title = "Preferences";
+                subtitle = "Layout, key size & feedback";
+                break;
+        }
+
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(SettingsUi.BG_PAGE);
+        shell.addView(SettingsUi.buildTopBar(this, title, subtitle), SettingsUi.matchWrap());
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(SettingsUi.BG_PAGE);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, SettingsUi.dp(this, 6), 0, SettingsUi.dp(this, 28));
+
+        switch (category) {
+            case CAT_LANGUAGES:
+                populateLanguages(body);
+                break;
+            case CAT_THEME:
+                populateTheme(body);
+                break;
+            case CAT_VOICE:
+                populateVoice(body);
+                break;
+            case CAT_ACCESSIBILITY:
+                populateAccessibility(body);
+                break;
+            case CAT_TEST_PAD:
+                populateTestPad(body);
+                break;
+            case CAT_UPDATES:
+                populateUpdates(body);
+                break;
+            default:
+                populatePreferences(body);
+                break;
+        }
+
+        scroll.addView(body);
+        shell.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(shell);
+    }
+
+    private void populateLanguages(LinearLayout body) {
+        // Script Separation Mode
+        body.addView(SettingsUi.groupHeader(this, "Script separation mode"));
+        LinearLayout modeCard = SettingsUi.contentCard(this);
+        RadioGroup modeGroup = new RadioGroup(this);
+        RadioButton rbMixed = SettingsUi.radioRow(this,
+                "Mixed Script (Recommended)\nHindi/Indic + English separately (e.g. मुझे Android phone चाहिए)",
+                "MIXED");
+        RadioButton rbNative = SettingsUi.radioRow(this,
+                "Pure Native Script\nStrictly selected language's own script",
+                "PURE_NATIVE");
+        RadioButton rbEn = SettingsUi.radioRow(this,
+                "Pure English\nStrictly English Latin script",
+                "PURE_ENGLISH");
+        modeGroup.addView(rbMixed);
+        modeGroup.addView(rbNative);
+        modeGroup.addView(rbEn);
+
+        ScriptSeparatorEngine.ScriptMode activeMode = prefs.getScriptMode();
+        if (activeMode == ScriptSeparatorEngine.ScriptMode.PURE_NATIVE) rbNative.setChecked(true);
+        else if (activeMode == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH) rbEn.setChecked(true);
+        else rbMixed.setChecked(true);
+
+        modeGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null && b.getTag() != null) {
+                prefs.setScriptMode(ScriptSeparatorEngine.ScriptMode.fromString(b.getTag().toString()));
+            }
+        });
+        modeCard.addView(modeGroup);
+        body.addView(modeCard, SettingsUi.cardMargins(this));
+
+        // Punctuation style
+        LinearLayout punctCard = SettingsUi.groupCard(this);
+        punctCard.addView(SettingsUi.switchRow(this,
+                "Use Purna Viram (।) for Hindi/Indic",
+                "Turn off to use standard full stop (.) instead",
+                prefs.isUsePurnaViram(), prefs::setUsePurnaViram));
+        body.addView(punctCard, SettingsUi.cardMargins(this));
+
+        // Enabled Languages (11 supported)
+        body.addView(SettingsUi.groupHeader(this, "Enabled languages (11 supported)"));
+        LinearLayout langCard = SettingsUi.groupCard(this);
+
+        TextView hint = new TextView(this);
+        hint.setText("Selected languages appear in VaaniKey's top switcher bar. Each has its own separate layout and voice locale.");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        hint.setTextColor(SettingsUi.TEXT_SECONDARY);
+        hint.setPadding(SettingsUi.dp(this, 16), SettingsUi.dp(this, 10), SettingsUi.dp(this, 16), SettingsUi.dp(this, 6));
+        langCard.addView(hint);
+
+        List<String> enabled = new ArrayList<>(prefs.getEnabledLanguages());
+        List<LanguageProfile> all = LanguageProfile.getAll();
+        for (int i = 0; i < all.size(); i++) {
+            LanguageProfile lp = all.get(i);
+            CheckBox cb = new CheckBox(this);
+            cb.setText(lp.getDisplayLabel() + "  [" + lp.voiceLocale + "]");
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            cb.setTextColor(SettingsUi.TEXT_PRIMARY);
+            cb.setMinHeight(SettingsUi.dp(this, 48));
+            cb.setPadding(SettingsUi.dp(this, 8), SettingsUi.dp(this, 6), SettingsUi.dp(this, 16), SettingsUi.dp(this, 6));
+            cb.setChecked(enabled.contains(lp.id));
+            cb.setOnCheckedChangeListener((btn, isChecked) -> {
+                List<String> current = new ArrayList<>(prefs.getEnabledLanguages());
+                if (isChecked) {
+                    if (!current.contains(lp.id)) current.add(lp.id);
+                } else {
+                    if (current.size() <= 1) {
+                        btn.setChecked(true);
+                        Toast.makeText(this, "Keep at least one language enabled.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    current.remove(lp.id);
+                }
+                prefs.setEnabledLanguages(current);
+            });
+            LinearLayout.LayoutParams cbLp = SettingsUi.matchWrap();
+            cbLp.setMargins(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), 0);
+            langCard.addView(cb, cbLp);
+            if (i < all.size() - 1) {
+                langCard.addView(SettingsUi.divider(this));
+            }
+        }
+        body.addView(langCard, SettingsUi.cardMargins(this));
+    }
+
+    private void populatePreferences(LinearLayout body) {
+        body.addView(SettingsUi.groupHeader(this, "Layout"));
+        LinearLayout layoutCard = SettingsUi.groupCard(this);
+        layoutCard.addView(SettingsUi.switchRow(this,
+                "Number row (1–0)",
+                "Always display digits above letters",
+                prefs.isShowNumberRow(), prefs::setShowNumberRow));
+        layoutCard.addView(SettingsUi.divider(this));
+
+        TextView heightLabel = new TextView(this);
+        heightLabel.setText("Keyboard height (touch target size)");
+        heightLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        heightLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        heightLabel.setTextColor(SettingsUi.TEXT_PRIMARY);
+        heightLabel.setPadding(SettingsUi.dp(this, 16), SettingsUi.dp(this, 12), SettingsUi.dp(this, 16), SettingsUi.dp(this, 4));
+        layoutCard.addView(heightLabel);
+
+        RadioGroup heightGroup = new RadioGroup(this);
+        heightGroup.setPadding(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), SettingsUi.dp(this, 8));
+        int[] heights = {46, 52, 60, 68};
+        String[] labels = {"Compact (46dp)", "Normal (52dp)", "Large (60dp)", "Extra Large (68dp)"};
+        for (int i = 0; i < heights.length; i++) {
+            RadioButton rb = SettingsUi.radioRow(this, labels[i], String.valueOf(heights[i]));
+            rb.setChecked(prefs.getKeyHeightDp() == heights[i]);
+            heightGroup.addView(rb);
+        }
+        heightGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null) prefs.setKeyHeightDp(Integer.parseInt(b.getTag().toString()));
+        });
+        layoutCard.addView(heightGroup);
+        body.addView(layoutCard, SettingsUi.cardMargins(this));
+
+        body.addView(SettingsUi.groupHeader(this, "Key press"));
+        LinearLayout pressCard = SettingsUi.groupCard(this);
+        pressCard.addView(SettingsUi.switchRow(this,
+                "Haptic feedback on keypress",
+                "Short vibration on keys and voice start/stop",
+                prefs.isHapticEnabled(), prefs::setHapticEnabled));
+        pressCard.addView(SettingsUi.divider(this));
+        pressCard.addView(SettingsUi.switchRow(this,
+                "Audio cue tones for mic",
+                "Subtle beep when voice listening starts, commits, or stops",
+                prefs.isSoundCuesEnabled(), prefs::setSoundCuesEnabled));
+        body.addView(pressCard, SettingsUi.cardMargins(this));
+    }
+
+    private void populateTheme(LinearLayout body) {
+        body.addView(SettingsUi.groupHeader(this, "Choose keyboard theme"));
+        LinearLayout card = SettingsUi.contentCard(this);
+
+        RadioGroup group = new RadioGroup(this);
+        RadioButton tLight = SettingsUi.radioRow(this, "Light — High clarity daytime theme", "LIGHT");
+        RadioButton tDark = SettingsUi.radioRow(this, "Dark — OLED-friendly low glare", "DARK");
+        RadioButton tHc = SettingsUi.radioRow(this, "High-Contrast — Yellow on black (low vision)", "HIGH_CONTRAST");
+        group.addView(tLight);
+        group.addView(tDark);
+        group.addView(tHc);
+
+        String cur = prefs.getThemeName();
+        if ("DARK".equalsIgnoreCase(cur)) tDark.setChecked(true);
+        else if ("HIGH_CONTRAST".equalsIgnoreCase(cur)) tHc.setChecked(true);
+        else tLight.setChecked(true);
+
+        group.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null) prefs.setThemeName(b.getTag().toString());
+        });
+        card.addView(group);
+        body.addView(card, SettingsUi.cardMargins(this));
+
+        // Visual theme preview strip
+        body.addView(SettingsUi.groupHeader(this, "Preview swatches"));
+        LinearLayout swatches = new LinearLayout(this);
+        swatches.setOrientation(LinearLayout.HORIZONTAL);
+        swatches.addView(makeSwatch("Light", "#F4F7F8", "#122026", "#0F5C6E"), SettingsUi.weightLp(1f, 0, SettingsUi.dp(this, 6)));
+        swatches.addView(makeSwatch("Dark", "#12171B", "#F1F5F8", "#1F8A9C"), SettingsUi.weightLp(1f, SettingsUi.dp(this, 3), SettingsUi.dp(this, 3)));
+        swatches.addView(makeSwatch("High-Contrast", "#000000", "#FFEA00", "#FFEA00"), SettingsUi.weightLp(1f, SettingsUi.dp(this, 6), 0));
+        LinearLayout.LayoutParams swLp = SettingsUi.matchWrap();
+        swLp.setMargins(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), SettingsUi.dp(this, 12));
+        body.addView(swatches, swLp);
+    }
+
+    private View makeSwatch(String name, String bgHex, String textHex, String strokeHex) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(SettingsUi.dp(this, 8), SettingsUi.dp(this, 14), SettingsUi.dp(this, 8), SettingsUi.dp(this, 14));
+        box.setBackground(SettingsUi.roundedBox(this, Color.parseColor(bgHex), Color.parseColor(strokeHex), 12, 2));
+        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+
+        TextView sample = new TextView(this);
+        sample.setText("अ A");
+        sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        sample.setTypeface(Typeface.DEFAULT_BOLD);
+        sample.setTextColor(Color.parseColor(textHex));
+        box.addView(sample);
+
+        TextView label = new TextView(this);
+        label.setText(name);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        label.setTextColor(Color.parseColor(textHex));
+        label.setPadding(0, SettingsUi.dp(this, 4), 0, 0);
+        box.addView(label);
+        return box;
+    }
+
+    private void populateVoice(LinearLayout body) {
+        // Group 1: Input & accuracy
+        body.addView(SettingsUi.groupHeader(this, "Input & long dictation"));
+        LinearLayout inputCard = SettingsUi.groupCard(this);
+        inputCard.addView(SettingsUi.switchRow(this,
+                "Continuous hands-free listening",
+                "Auto-restarts mic after pauses until you tap Stop",
+                prefs.isContinuousVoice(), prefs::setContinuousVoice));
+        inputCard.addView(SettingsUi.divider(this));
+        inputCard.addView(SettingsUi.switchRow(this,
+                "Live dictation text inside app",
+                "Shows words live while speaking so long sentences don't vanish",
+                prefs.isLiveComposingInApp(), prefs::setLiveComposingInApp));
+        inputCard.addView(SettingsUi.divider(this));
+        inputCard.addView(SettingsUi.switchRow(this,
+                "Prefer offline speech recognition",
+                "Uses downloaded on-device voice packs when available",
+                prefs.isPreferOffline(), prefs::setPreferOffline));
+        inputCard.addView(SettingsUi.divider(this));
+        inputCard.addView(SettingsUi.switchRow(this,
+                "Auto language switch (hi-IN ↔ en-IN)",
+                "Enable only if both Hindi & English offline voice packs are downloaded",
+                prefs.isAutoLangSwitch(), prefs::setAutoLangSwitch));
+        inputCard.addView(SettingsUi.divider(this));
+
+        TextView pauseLabel = new TextView(this);
+        pauseLabel.setText("Pause tolerance (before cutting sentence)");
+        pauseLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        pauseLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        pauseLabel.setTextColor(SettingsUi.TEXT_PRIMARY);
+        pauseLabel.setPadding(SettingsUi.dp(this, 16), SettingsUi.dp(this, 12), SettingsUi.dp(this, 16), SettingsUi.dp(this, 4));
+        inputCard.addView(pauseLabel);
+
+        RadioGroup pauseGroup = new RadioGroup(this);
+        pauseGroup.setPadding(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), SettingsUi.dp(this, 8));
+        int[] pauseVals = {2200, 3500, 5500};
+        String[] pauseLabels = {"Short (2.2s)", "Normal (3.5s — Recommended)", "Long (5.5s)"};
+        int curPause = prefs.getPauseToleranceMs();
+        boolean matched = false;
+        for (int i = 0; i < pauseVals.length; i++) {
+            RadioButton rb = SettingsUi.radioRow(this, pauseLabels[i], String.valueOf(pauseVals[i]));
+            if (curPause == pauseVals[i]) {
+                rb.setChecked(true);
+                matched = true;
+            }
+            pauseGroup.addView(rb);
+        }
+        if (!matched) ((RadioButton) pauseGroup.getChildAt(1)).setChecked(true);
+        pauseGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null) prefs.setPauseToleranceMs(Integer.parseInt(b.getTag().toString()));
+        });
+        inputCard.addView(pauseGroup);
+        body.addView(inputCard, SettingsUi.cardMargins(this));
+
+        // Group 2: Formatting & commands
+        body.addView(SettingsUi.groupHeader(this, "Formatting & voice commands"));
+        LinearLayout fmtCard = SettingsUi.groupCard(this);
+        fmtCard.addView(SettingsUi.switchRow(this,
+                "Auto-punctuation & capitalization",
+                "Adds commas, ।, ?, and caps automatically with zero API cost",
+                prefs.isAutoPunctuation(), prefs::setAutoPunctuation));
+        fmtCard.addView(SettingsUi.divider(this));
+        fmtCard.addView(SettingsUi.switchRow(this,
+                "Clean fillers & accidental repeats",
+                "Removes 'umm'/'अम्म' and stutters while keeping 'धीरे धीरे', 'बार बार'",
+                prefs.isCleanFillers(), prefs::setCleanFillers));
+        fmtCard.addView(SettingsUi.divider(this));
+        fmtCard.addView(SettingsUi.switchRow(this,
+                "Smart spoken punctuation",
+                "Say 'comma'/'कॉमा', 'full stop'/'पूर्ण विराम', 'question mark', 'new line'",
+                prefs.isSmartPunctuation(), prefs::setSmartPunctuation));
+        fmtCard.addView(SettingsUi.divider(this));
+        fmtCard.addView(SettingsUi.switchRow(this,
+                "Voice editing & language commands",
+                "Say 'delete last word', 'undo', 'clear all', 'switch to english'",
+                prefs.isVoiceCommandsEnabled(), prefs::setVoiceCommandsEnabled));
+        body.addView(fmtCard, SettingsUi.cardMargins(this));
+
+        // Group 3: Speech Engine & Diagnostics
+        body.addView(SettingsUi.groupHeader(this, "Speech recognition engine"));
+        LinearLayout engCard = SettingsUi.contentCard(this);
+        RadioGroup engineGroup = new RadioGroup(this);
+        String savedEngine = prefs.getSpeechEngineComponent();
+        List<VoiceTypingController.EngineInfo> engines = VoiceTypingController.listAvailableEngines(this);
+        boolean matchedSaved = false;
+        for (VoiceTypingController.EngineInfo info : engines) {
+            RadioButton rb = SettingsUi.radioRow(this, info.label, info.componentFlat);
+            if (info.componentFlat.equals(savedEngine)) {
+                rb.setChecked(true);
+                matchedSaved = true;
+            }
+            engineGroup.addView(rb);
+        }
+        if (!matchedSaved && engineGroup.getChildCount() > 0) {
+            ((RadioButton) engineGroup.getChildAt(0)).setChecked(true);
+        }
+        engineGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null && b.getTag() != null) {
+                prefs.setSpeechEngineComponent(b.getTag().toString());
+            }
+        });
+        engCard.addView(engineGroup);
+
+        boolean recAvail = SpeechRecognizer.isRecognitionAvailable(this);
+        boolean onDeviceAvail = VoiceTypingController.isOnDeviceAvailable(this);
+        TextView diag = new TextView(this);
+        diag.setText("System Recognizer: " + (recAvail ? "Available ✓" : "Missing ✗")
+                + "  •  On-Device: " + (onDeviceAvail ? "Yes ✓" : "No")
+                + "  •  Engines: " + Math.max(0, engines.size() - 1));
+        diag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        diag.setTextColor(SettingsUi.TEXT_SECONDARY);
+        diag.setPadding(0, SettingsUi.dp(this, 8), 0, SettingsUi.dp(this, 10));
+        engCard.addView(diag);
+
+        engCard.addView(SettingsUi.secondaryButton(this, "Test Voice Input Now (Popup Mic)", v -> launchVoiceTest()));
+        body.addView(engCard, SettingsUi.cardMargins(this));
+    }
+
+    private void populateAccessibility(LinearLayout body) {
+        body.addView(SettingsUi.groupHeader(this, "TalkBack"));
+        LinearLayout tbCard = SettingsUi.groupCard(this);
+        tbCard.addView(SettingsUi.switchRow(this,
+                "Silence TalkBack while mic is listening",
+                "Prevents TalkBack speech from being captured by the microphone (Recommended)",
+                prefs.isSilenceTalkBackDuringMic(), prefs::setSilenceTalkBackDuringMic));
+        tbCard.addView(SettingsUi.divider(this));
+        tbCard.addView(SettingsUi.switchRow(this,
+                "Single-tap / Lift-to-type mode",
+                "Types key immediately when you lift your finger under TalkBack",
+                prefs.isLiftToType(), prefs::setLiftToType));
+        tbCard.addView(SettingsUi.divider(this));
+        tbCard.addView(SettingsUi.switchRow(this,
+                "Hindi TalkBack announcements",
+                "Speaks matra names & key feedback in Hindi (off = English)",
+                prefs.isHindiAnnouncements(), prefs::setHindiAnnouncements));
+        body.addView(tbCard, SettingsUi.cardMargins(this));
+
+        body.addView(SettingsUi.groupHeader(this, "Reference"));
+        LinearLayout refCard = SettingsUi.groupCard(this);
+        refCard.addView(SettingsUi.navRow(this, "?", "Voice commands guide",
+                "Spoken punctuation, editing & language switches (HI/EN)",
+                v -> startActivity(new Intent(this, CommandsGuideActivity.class))).root);
+        body.addView(refCard, SettingsUi.cardMargins(this));
+    }
+
+    private void populateTestPad(LinearLayout body) {
+        body.addView(SettingsUi.groupHeader(this, "Live typing & voice sandbox"));
+        LinearLayout card = SettingsUi.contentCard(this);
+
+        testPad = new EditText(this);
+        testPad.setHint("Tap here to test VaaniKey keyboard & voice typing…");
+        testPad.setMinLines(4);
+        testPad.setGravity(Gravity.TOP | Gravity.START);
+        testPad.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        testPad.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        testPad.setPadding(SettingsUi.dp(this, 12), SettingsUi.dp(this, 12), SettingsUi.dp(this, 12), SettingsUi.dp(this, 12));
+        testPad.setBackground(SettingsUi.roundedBox(this, Color.parseColor("#F8FAFB"), Color.parseColor("#9DB4BF"), 10, 1));
+        card.addView(testPad, SettingsUi.matchWrapMargin(0, SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 10)));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(SettingsUi.secondaryButton(this, "Copy", v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null && testPad != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("VaaniKey text", testPad.getText().toString()));
+                Toast.makeText(this, "Copied!", Toast.LENGTH_SHORT).show();
+            }
+        }), SettingsUi.weightLp(1f, 0, SettingsUi.dp(this, 4)));
+        row.addView(SettingsUi.secondaryButton(this, "Clear", v -> {
+            if (testPad != null) testPad.setText("");
+        }), SettingsUi.weightLp(1f, SettingsUi.dp(this, 4), 0));
+        card.addView(row, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
+
+        card.addView(SettingsUi.primaryButton(this, "Test Voice Input (Popup Mic)", v -> launchVoiceTest()),
+                SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
+        card.addView(SettingsUi.secondaryButton(this, "Run Script Separation Demo", v -> runSeparationDemo()));
+
+        demoPreview = new TextView(this);
+        demoPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        demoPreview.setTextColor(SettingsUi.TEXT_SECONDARY);
+        demoPreview.setPadding(SettingsUi.dp(this, 2), SettingsUi.dp(this, 10), SettingsUi.dp(this, 2), 0);
+        card.addView(demoPreview);
+        body.addView(card, SettingsUi.cardMargins(this));
+    }
+
+    private void populateUpdates(LinearLayout body) {
+        body.addView(SettingsUi.groupHeader(this, "Software update"));
+        LinearLayout card = SettingsUi.contentCard(this);
+
+        String curVer = AppUpdater.getCurrentVersionName(this);
+        long curCode = AppUpdater.getCurrentVersionCode(this);
+        updateStatusText = new TextView(this);
+        updateStatusText.setText("Installed: v" + curVer + " (build " + curCode + ")\nReady to check GitHub Releases.");
+        updateStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        updateStatusText.setTextColor(SettingsUi.TEXT_PRIMARY);
+        updateStatusText.setPadding(0, 0, 0, SettingsUi.dp(this, 10));
+        card.addView(updateStatusText);
+
+        checkUpdateBtn = SettingsUi.primaryButton(this, "Check for Updates Now", v -> runManualUpdateCheck());
+        card.addView(checkUpdateBtn, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
+
+        card.addView(SettingsUi.secondaryButton(this, "Open GitHub Releases Page", v ->
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.RELEASES_PAGE_URL)))));
+        body.addView(card, SettingsUi.cardMargins(this));
+
+        LinearLayout autoCard = SettingsUi.groupCard(this);
+        autoCard.addView(SettingsUi.switchRow(this,
+                "Auto-check updates when app opens",
+                "Checks GitHub Releases once every 12 hours (zero background battery drain)",
+                prefs.isAutoCheckUpdates(), prefs::setAutoCheckUpdates));
+        body.addView(autoCard, SettingsUi.cardMargins(this));
+
+        body.addView(SettingsUi.groupHeader(this, "Privacy & build info"));
+        LinearLayout aboutCard = SettingsUi.contentCard(this);
+        TextView info = new TextView(this);
+        info.setText("• 100% free & zero ads\n• Diagnostic logs stay strictly local on your device\n• Password fields are always redacted\n• Signed with VaaniKey permanent release key");
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        info.setTextColor(SettingsUi.TEXT_SECONDARY);
+        info.setLineSpacing(SettingsUi.dp(this, 3), 1f);
+        aboutCard.addView(info);
+        body.addView(aboutCard, SettingsUi.cardMargins(this));
+    }
+
+    private void runSeparationDemo() {
+        String raw = "नमस्ते उम्म क्या आप मुझे एंड्रॉयड फोन में वॉइस टाइपिंग के साथ ऑटोमैटिक पंक्चुएशन दे सकते हैं लेकिन बिना पैसा खर्च किए";
+        VoiceCommandProcessor.Result res = VoiceCommandProcessor.processUtterance(
+                raw,
+                "hi",
+                ScriptSeparatorEngine.ScriptMode.MIXED,
+                true,
+                true,
+                prefs.isUsePurnaViram(),
+                prefs.isAutoPunctuation(),
+                prefs.isCleanFillers(),
+                prefs.getCustomDictionary());
+        if (demoPreview != null) {
+            demoPreview.setText("Spoken (raw):\n" + raw + "\n\nTyped (Auto-Punctuation + Mixed Script):\n" + res.text);
+        }
+        if (testPad != null) {
+            testPad.setText(res.text);
+        }
+    }
+
+    private void launchVoiceTest() {
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lp.voiceLocale);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lp.voiceLocale);
+        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now (" + lp.nativeName + ")…");
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+        long silenceMs = prefs.getPauseToleranceMs();
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4000L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                Math.max(1500L, silenceMs - 1000L));
+        try {
+            startActivityForResult(intent, REQ_VOICE_TEST);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No speech recognition app found. Enable Google App or install FUTO Voice Input.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void runManualUpdateCheck() {
+        if (checkUpdateBtn != null) {
+            checkUpdateBtn.setEnabled(false);
+            checkUpdateBtn.setText("Checking…");
+        }
+        if (updateStatusText != null) {
+            updateStatusText.setText("Checking GitHub Releases for new version…");
+            updateStatusText.setTextColor(SettingsUi.TEXT_PRIMARY);
+        }
+        AppUpdater.checkForUpdate(this, new AppUpdater.CheckCallback() {
+            @Override
+            public void onUpdateAvailable(AppUpdater.UpdateInfo info) {
+                prefs.setLastUpdateCheckMs(System.currentTimeMillis());
+                if (checkUpdateBtn != null) {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("Check for Updates Now");
+                }
+                if (updateStatusText != null) {
+                    updateStatusText.setText("Update available: " + info.tagName
+                            + " (" + VersionUtils.formatBytes(info.apkSizeBytes) + ")");
+                    updateStatusText.setTextColor(SettingsUi.OK_GREEN);
+                }
+                showUpdateAvailableDialog(SettingsCategoryActivity.this, info);
+            }
+
+            @Override
+            public void onUpToDate(String currentVersion) {
+                prefs.setLastUpdateCheckMs(System.currentTimeMillis());
+                if (checkUpdateBtn != null) {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("Check for Updates Now");
+                }
+                if (updateStatusText != null) {
+                    updateStatusText.setText("Up to date ✓  (v" + currentVersion + ")");
+                    updateStatusText.setTextColor(SettingsUi.OK_GREEN);
+                }
+                Toast.makeText(SettingsCategoryActivity.this,
+                        "You are on the latest version (v" + currentVersion + ").",
+                        Toast.LENGTH_SHORT).show();
+            }
+
+            @Override
+            public void onError(String message) {
+                if (checkUpdateBtn != null) {
+                    checkUpdateBtn.setEnabled(true);
+                    checkUpdateBtn.setText("Check for Updates Now");
+                }
+                if (updateStatusText != null) {
+                    updateStatusText.setText(message);
+                    updateStatusText.setTextColor(SettingsUi.WARN_AMBER);
+                }
+                Toast.makeText(SettingsCategoryActivity.this, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    static void showUpdateAvailableDialog(Activity activity, AppUpdater.UpdateInfo info) {
+        if (activity.isFinishing()) return;
+        String sizeStr = info.apkSizeBytes > 0 ? VersionUtils.formatBytes(info.apkSizeBytes) : "Unknown size";
+        String body = (info.notes != null && !info.notes.trim().isEmpty())
+                ? info.notes.trim()
+                : "New improvements and bug fixes.";
+        if (body.length() > 700) {
+            body = body.substring(0, 700) + "…";
+        }
+        String message = "New version: " + info.tagName + " (" + sizeStr + ")\n\n" + body;
+
+        new AlertDialog.Builder(activity)
+                .setTitle("VaaniKey Update Available")
+                .setMessage(message)
+                .setPositiveButton("Download & Install", (d, w) -> startApkDownload(activity, info))
+                .setNeutralButton("Open Page", (d, w) ->
+                        activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl))))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    static void startApkDownload(Activity activity, AppUpdater.UpdateInfo info) {
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(SettingsUi.dp(activity, 20), SettingsUi.dp(activity, 14),
+                SettingsUi.dp(activity, 20), SettingsUi.dp(activity, 10));
+
+        TextView msg = new TextView(activity);
+        msg.setText("Downloading " + info.tagName + "…");
+        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        box.addView(msg);
+
+        ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgress(0);
+        bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.addView(bar, SettingsUi.matchWrapMargin(0, SettingsUi.dp(activity, 12), 0, SettingsUi.dp(activity, 4)));
+
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("Downloading Update")
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        dialog.show();
+
+        AppUpdater.downloadApk(activity, info, new AppUpdater.DownloadCallback() {
+            @Override
+            public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+                if (percent >= 0) {
+                    bar.setProgress(percent);
+                    msg.setText("Downloading " + info.tagName + " (" + percent + "%) • "
+                            + VersionUtils.formatBytes(downloadedBytes));
+                } else {
+                    msg.setText("Downloading " + info.tagName + " • "
+                            + VersionUtils.formatBytes(downloadedBytes));
+                }
+            }
+
+            @Override
+            public void onCompleted(File apkFile) {
+                if (dialog.isShowing()) dialog.dismiss();
+                if (!AppUpdater.canInstallPackages(activity)) {
+                    pendingDownloadedApk = apkFile;
+                    new AlertDialog.Builder(activity)
+                            .setTitle("Allow App Updates")
+                            .setMessage("To install the downloaded update (" + info.tagName
+                                    + "), please allow VaaniKey to install unknown apps, then return here.")
+                            .setPositiveButton("Open Settings", (d, w) ->
+                                    AppUpdater.openUnknownSourcesSettings(activity))
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                    return;
+                }
+                verifyAndLaunchInstaller(activity, apkFile, info.releaseUrl);
+            }
+
+            @Override
+            public void onError(String message) {
+                if (dialog.isShowing()) dialog.dismiss();
+                Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    static void verifyAndLaunchInstaller(Activity activity, File apkFile, String releaseUrl) {
+        if (activity.isFinishing()) return;
+        AppUpdater.InstallCheckResult check = AppUpdater.verifyApkBeforeInstall(activity, apkFile);
+        if (check.status == AppUpdater.InstallCheckStatus.SIGNATURE_MISMATCH) {
+            new AlertDialog.Builder(activity)
+                    .setTitle("Signing Key Mismatch (एक बार reinstall करें)")
+                    .setMessage(check.message)
+                    .setPositiveButton("Open App Info", (d, w) ->
+                            AppUpdater.openAppInfoSettings(activity))
+                    .setNeutralButton("Open Release", (d, w) ->
+                            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(
+                                    releaseUrl != null && !releaseUrl.isEmpty() ? releaseUrl : AppUpdater.RELEASES_PAGE_URL))))
+                    .setNegativeButton("Close", null)
+                    .show();
+            return;
+        }
+        if (check.status != AppUpdater.InstallCheckStatus.OK) {
+            new AlertDialog.Builder(activity)
+                    .setTitle("Cannot Install Update")
+                    .setMessage(check.message)
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        try {
+            AppUpdater.launchInstaller(activity, apkFile);
+        } catch (RuntimeException e) {
+            Toast.makeText(activity, "Could not launch installer: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+}
