@@ -81,10 +81,19 @@ public class VaaniInputMethodService extends InputMethodService {
     private LinearLayout keysContainer;
     private LinearLayout voicePanel;
 
+    private static volatile String pendingExternalFormatted = null;
+    private static volatile String pendingExternalRaw = null;
+
+    public static void enqueueExternalVoiceResult(String formatted, String raw) {
+        pendingExternalFormatted = formatted;
+        pendingExternalRaw = raw;
+    }
+
     private Button toolbarMicBtn;
     private Button toolbarModeBtn;
     private Button toolbarUndoBtn;
     private Button voiceBigMicBtn;
+    private Button voicePopupBtn;
     private TextView voiceStatusText;
     private TextView voicePreviewText;
     private TextView voiceMetaText;
@@ -152,6 +161,22 @@ public class VaaniInputMethodService extends InputMethodService {
         if (rootLayout != null) {
             rootLayout.setBackgroundColor(palette.rootBg);
             rebuildAll();
+        }
+        flushPendingExternalVoiceResult();
+    }
+
+    private void flushPendingExternalVoiceResult() {
+        if (isPasswordField) {
+            pendingExternalFormatted = null;
+            pendingExternalRaw = null;
+            return;
+        }
+        final String formatted = pendingExternalFormatted;
+        final String raw = pendingExternalRaw;
+        if (formatted != null && !formatted.isEmpty()) {
+            pendingExternalFormatted = null;
+            pendingExternalRaw = null;
+            handler.postDelayed(() -> handleFinalVoiceResult(formatted, raw != null ? raw : formatted), 120);
         }
     }
 
@@ -324,12 +349,22 @@ public class VaaniInputMethodService extends InputMethodService {
         voiceBigMicBtn.setAllCaps(false);
         voiceBigMicBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         voiceBigMicBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        voiceBigMicBtn.setMinHeight(dp(68));
+        voiceBigMicBtn.setMinHeight(dp(64));
         voiceBigMicBtn.setOnClickListener(v -> toggleVoiceImmediately());
         LinearLayout.LayoutParams bigMicLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(68));
-        bigMicLp.setMargins(dp(12), dp(2), dp(12), dp(10));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
+        bigMicLp.setMargins(dp(12), dp(2), dp(12), dp(6));
         voicePanel.addView(voiceBigMicBtn, bigMicLp);
+
+        // Guaranteed foreground Popup Mic fallback (works on strict MIUI/ColorOS/Samsung ROMs)
+        voicePopupBtn = createVoiceActionBtn(
+                "🎙 Popup Mic (Fallback)",
+                "Open foreground voice typing popup. Works on all Android phones if inline mic does not respond.",
+                v -> openPopupMicFallback());
+        LinearLayout.LayoutParams popupLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        popupLp.setMargins(dp(12), 0, dp(12), dp(8));
+        voicePanel.addView(voicePopupBtn, popupLp);
 
         // Voice Editing Action Row 1
         LinearLayout row1 = new LinearLayout(this);
@@ -368,7 +403,8 @@ public class VaaniInputMethodService extends InputMethodService {
         voicePanel.setVisibility(voicePanelVisible ? View.VISIBLE : View.GONE);
     }
 
-    private void rebuildToolbarAndStrip() {
+    private void updateMicButtonOnly() {
+        if (toolbarMicBtn == null) return;
         boolean listening = voiceController.isListening();
         if (isPasswordField) {
             toolbarMicBtn.setText("🎤 Off");
@@ -394,6 +430,10 @@ public class VaaniInputMethodService extends InputMethodService {
                         : "Open voice typing.");
             }
         }
+    }
+
+    private void rebuildToolbarAndStrip() {
+        updateMicButtonOnly();
 
         // Script Mode Button
         LanguageProfile profile = LanguageProfile.getById(prefs.getActiveLanguage());
@@ -949,6 +989,11 @@ public class VaaniInputMethodService extends InputMethodService {
     }
 
     private void startVoiceIfAllowed() {
+        if (voicePopupBtn != null) {
+            voicePopupBtn.setText("🎙 Popup Mic (Fallback)");
+            voicePopupBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 8));
+            voicePopupBtn.setTextColor(palette.specialKeyText);
+        }
         syncVoiceConfig();
         boolean started = voiceController.start();
         if (started) {
@@ -958,6 +1003,26 @@ public class VaaniInputMethodService extends InputMethodService {
             if (voicePreviewText != null) {
                 voicePreviewText.setText("Speak naturally… (e.g. \"मुझे Android phone चाहिए\")");
             }
+        }
+    }
+
+    private void openPopupMicFallback() {
+        if (isPasswordField) {
+            announceSmart("Voice typing is disabled in password fields for privacy.");
+            return;
+        }
+        if (voiceController != null && voiceController.isListening()) {
+            voiceController.stop();
+        }
+        Intent intent = new Intent(this, VoiceCaptureActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.putExtra(VoiceCaptureActivity.EXTRA_LOCALE, voiceController.getActiveLocale());
+        intent.putExtra(VoiceCaptureActivity.EXTRA_PREFER_OFFLINE, prefs.isPreferOffline());
+        try {
+            startActivity(intent);
+        } catch (RuntimeException e) {
+            updateVoicePanelVisualState(false, "Could not open Popup Mic: " + e.getMessage());
+            announceSmart("Could not open Popup Mic.");
         }
     }
 
@@ -1296,12 +1361,94 @@ public class VaaniInputMethodService extends InputMethodService {
                 TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
     }
 
+    private void handleFinalVoiceResult(String formattedText, String rawText) {
+        Map<String, String> customDict = prefs.getCustomDictionary();
+
+        // Check raw unformatted utterance first for spoken control/edit commands
+        VoiceCommandProcessor.Result rawCheck = VoiceCommandProcessor.processUtterance(
+                rawText,
+                prefs.getActiveLanguage(),
+                prefs.getScriptMode(),
+                prefs.isVoiceCommandsEnabled(),
+                false,
+                prefs.isUsePurnaViram(),
+                false,
+                false,
+                customDict);
+
+        VoiceCommandProcessor.Result res;
+        if (rawCheck.action != VoiceCommandProcessor.Action.COMMIT_TEXT
+                && rawCheck.action != VoiceCommandProcessor.Action.NONE) {
+            res = rawCheck;
+        } else {
+            res = VoiceCommandProcessor.processUtterance(
+                    formattedText,
+                    prefs.getActiveLanguage(),
+                    prefs.getScriptMode(),
+                    prefs.isVoiceCommandsEnabled(),
+                    prefs.isSmartPunctuation(),
+                    prefs.isUsePurnaViram(),
+                    prefs.isAutoPunctuation(),
+                    prefs.isCleanFillers(),
+                    customDict);
+        }
+
+        switch (res.action) {
+            case COMMIT_TEXT:
+                commitDictatedText(res.text);
+                if (voicePreviewText != null) {
+                    voicePreviewText.setText("✓ " + res.text);
+                }
+                break;
+            case DELETE_LAST_WORD:
+                deleteLastWord();
+                break;
+            case CLEAR_ALL:
+                clearAllText();
+                break;
+            case UNDO:
+                performUndo();
+                break;
+            case NEW_LINE:
+                commitDirectText("\n");
+                break;
+            case SPACE:
+                commitDirectText(" ");
+                break;
+            case SEND_ACTION:
+                performImeDoneAction();
+                break;
+            case SWITCH_LANGUAGE:
+                if (res.targetLanguageId != null) {
+                    switchLanguage(res.targetLanguageId);
+                }
+                break;
+            case SWITCH_MODE:
+                if (res.targetMode != null) {
+                    prefs.setScriptMode(res.targetMode);
+                    syncVoiceConfig();
+                    rebuildAll();
+                    announceSmart(res.feedback);
+                }
+                break;
+            case STOP_LISTENING:
+                voiceController.stop();
+                feedback.vibrateMicStop(prefs.isHapticEnabled());
+                feedback.playMicStopCue(prefs.isSoundCuesEnabled());
+                announceSmart(res.feedback);
+                break;
+            default:
+                break;
+        }
+    }
+
     private final class VoiceListenerImpl implements VoiceTypingController.Listener {
 
         @Override
         public void onStateChanged(boolean listening, String statusMessage) {
             updateVoicePanelVisualState(listening, statusMessage);
-            rebuildToolbarAndStrip();
+            // Update mic button in-place so TalkBack focus is NOT lost mid-dictation
+            updateMicButtonOnly();
         }
 
         @Override
@@ -1327,84 +1474,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onFinalResult(String formattedText, String rawText) {
-            Map<String, String> customDict = prefs.getCustomDictionary();
-
-            // Check raw unformatted utterance first for spoken control/edit commands
-            VoiceCommandProcessor.Result rawCheck = VoiceCommandProcessor.processUtterance(
-                    rawText,
-                    prefs.getActiveLanguage(),
-                    prefs.getScriptMode(),
-                    prefs.isVoiceCommandsEnabled(),
-                    false,
-                    prefs.isUsePurnaViram(),
-                    false,
-                    false,
-                    customDict);
-
-            VoiceCommandProcessor.Result res;
-            if (rawCheck.action != VoiceCommandProcessor.Action.COMMIT_TEXT
-                    && rawCheck.action != VoiceCommandProcessor.Action.NONE) {
-                res = rawCheck;
-            } else {
-                res = VoiceCommandProcessor.processUtterance(
-                        formattedText,
-                        prefs.getActiveLanguage(),
-                        prefs.getScriptMode(),
-                        prefs.isVoiceCommandsEnabled(),
-                        prefs.isSmartPunctuation(),
-                        prefs.isUsePurnaViram(),
-                        prefs.isAutoPunctuation(),
-                        prefs.isCleanFillers(),
-                        customDict);
-            }
-
-            switch (res.action) {
-                case COMMIT_TEXT:
-                    commitDictatedText(res.text);
-                    if (voicePreviewText != null) {
-                        voicePreviewText.setText("✓ " + res.text);
-                    }
-                    break;
-                case DELETE_LAST_WORD:
-                    deleteLastWord();
-                    break;
-                case CLEAR_ALL:
-                    clearAllText();
-                    break;
-                case UNDO:
-                    performUndo();
-                    break;
-                case NEW_LINE:
-                    commitDirectText("\n");
-                    break;
-                case SPACE:
-                    commitDirectText(" ");
-                    break;
-                case SEND_ACTION:
-                    performImeDoneAction();
-                    break;
-                case SWITCH_LANGUAGE:
-                    if (res.targetLanguageId != null) {
-                        switchLanguage(res.targetLanguageId);
-                    }
-                    break;
-                case SWITCH_MODE:
-                    if (res.targetMode != null) {
-                        prefs.setScriptMode(res.targetMode);
-                        syncVoiceConfig();
-                        rebuildAll();
-                        announceSmart(res.feedback);
-                    }
-                    break;
-                case STOP_LISTENING:
-                    voiceController.stop();
-                    feedback.vibrateMicStop(prefs.isHapticEnabled());
-                    feedback.playMicStopCue(prefs.isSoundCuesEnabled());
-                    announceSmart(res.feedback);
-                    break;
-                default:
-                    break;
-            }
+            handleFinalVoiceResult(formattedText, rawText);
         }
 
         @Override
@@ -1418,18 +1488,23 @@ public class VaaniInputMethodService extends InputMethodService {
         }
 
         @Override
-        public void onError(String message, boolean recoverable) {
+        public void onError(String message, boolean suggestPopupFallback) {
             feedback.vibrateError(prefs.isHapticEnabled());
             feedback.playErrorCue(prefs.isSoundCuesEnabled());
             updateVoicePanelVisualState(false, message);
-            rebuildToolbarAndStrip();
+            updateMicButtonOnly();
+            if (voicePopupBtn != null && suggestPopupFallback) {
+                voicePopupBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 8));
+                voicePopupBtn.setTextColor(palette.accentText);
+                voicePopupBtn.setText("🎙 Tap Here: Popup Mic (Always Works)");
+            }
             announceSmart(message);
         }
 
         @Override
         public void onPermissionMissing() {
             updateVoicePanelVisualState(false, "Microphone permission required. Opening VaaniKey setup…");
-            rebuildToolbarAndStrip();
+            updateMicButtonOnly();
             announceSmart("Microphone permission is required for voice typing. Opening setup.");
             openCompanionApp();
         }

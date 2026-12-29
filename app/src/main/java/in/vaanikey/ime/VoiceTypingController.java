@@ -19,12 +19,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Manages continuous hands-free SpeechRecognizer sessions with:
- * - Android 13+ (API 33) native auto-punctuation (EXTRA_ENABLE_FORMATTING)
- * - Android 13+ flicker suppression (EXTRA_HIDE_PARTIAL_TRAILING_PUNCTUATION)
- * - Android 14+ (API 34) automatic Hindi/English language detection & switching
- * - Safe automatic fallback if a device's speech engine lacks language-switch packs
- * - Support for choosing any installed RecognitionService (Google, Samsung, FUTO Voice Input / Whisper)
+ * Hardened multi-tier SpeechRecognizer controller for Android InputMethodServices:
+ *
+ * 1. Never passes forbidden EXTRA_CALLING_PACKAGE (fixes ERROR_CLIENT / ERROR_INSUFFICIENT_PERMISSIONS).
+ * 2. Keeps risky EXTRA_ENABLE_LANGUAGE_SWITCH opt-in (requires offline packs on Android 14+).
+ * 3. Uses clean cancel() + full destroy/recreate on errors (avoids ERROR_RECOGNIZER_BUSY races).
+ * 4. Automatic multi-tier fallback:
+ *      Tier 0: Preferred engine / System default with API 33+ EXTRA_ENABLE_FORMATTING
+ *      Tier 1: Same engine with bare-minimum safe RecognizerIntent (zero extra flags)
+ *      Tier 2: Alternate installed RecognitionService (e.g. Google TTS / Google App)
+ *      Tier 3: Android 12+ on-device recognizer (createOnDeviceSpeechRecognizer)
+ *      Tier 4: Signals IME to offer/launch foreground VoiceCaptureActivity popup fallback
  */
 public final class VoiceTypingController {
 
@@ -34,7 +39,7 @@ public final class VoiceTypingController {
         void onPartialResult(String partialText);
         void onFinalResult(String formattedText, String rawText);
         void onLanguageDetected(String languageTag);
-        void onError(String message, boolean recoverable);
+        void onError(String message, boolean suggestPopupFallback);
         void onPermissionMissing();
     }
 
@@ -53,15 +58,21 @@ public final class VoiceTypingController {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private SpeechRecognizer recognizer;
-    private String currentEngineFlat = "";
+    private String preferredEngineFlat = "";
+    private String activeEngineFlat = "";
     private boolean userWantsListening = false;
     private boolean continuousMode = true;
     private boolean preferOffline = false;
     private boolean enableAutoFormatting = true;
-    private boolean enableAutoLangSwitch = true;
+    private boolean enableAutoLangSwitch = false;
     private String activeLocale = "hi-IN";
-    private boolean disableLangSwitchFallback = false;
-    private int consecutiveErrors = 0;
+
+    // Multi-tier fallback state
+    private boolean useMinimalIntent = false;
+    private boolean useOnDeviceRecognizer = false;
+    private int altEngineIndex = -1;
+    private List<String> alternateEngines = new ArrayList<>();
+    private int consecutiveHardErrors = 0;
 
     private final Runnable restartRunnable = new Runnable() {
         @Override
@@ -73,7 +84,8 @@ public final class VoiceTypingController {
     };
 
     public VoiceTypingController(Context context, Listener listener) {
-        this.context = context.getApplicationContext();
+        // Keep the IME service context rather than forcing applicationContext for safer service binding
+        this.context = context;
         this.listener = listener;
     }
 
@@ -91,7 +103,7 @@ public final class VoiceTypingController {
                                 ri.serviceInfo.packageName, ri.serviceInfo.name);
                         CharSequence appLabel = ri.loadLabel(pm);
                         String display = (appLabel != null && appLabel.length() > 0)
-                                ? appLabel.toString()
+                                ? appLabel.toString() + " (" + ri.serviceInfo.packageName + ")"
                                 : ri.serviceInfo.packageName;
                         engines.add(new EngineInfo(display, cn.flattenToString()));
                     }
@@ -102,8 +114,22 @@ public final class VoiceTypingController {
         return engines;
     }
 
+    public static boolean isOnDeviceAvailable(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                return SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return false;
+    }
+
     public boolean isListening() {
         return userWantsListening;
+    }
+
+    public String getActiveLocale() {
+        return activeLocale;
     }
 
     public void configure(
@@ -117,7 +143,7 @@ public final class VoiceTypingController {
         String cleanEngine = engineComponentFlat != null ? engineComponentFlat : "";
 
         boolean localeChanged = !this.activeLocale.equals(cleanLocale);
-        boolean engineChanged = !this.currentEngineFlat.equals(cleanEngine);
+        boolean engineChanged = !this.preferredEngineFlat.equals(cleanEngine);
 
         this.activeLocale = cleanLocale;
         this.continuousMode = continuous;
@@ -125,19 +151,29 @@ public final class VoiceTypingController {
         this.enableAutoFormatting = autoFormatting;
         this.enableAutoLangSwitch = autoLangSwitch;
 
-        if (localeChanged || engineChanged) {
-            this.disableLangSwitchFallback = false;
-        }
         if (engineChanged) {
-            this.currentEngineFlat = cleanEngine;
+            this.preferredEngineFlat = cleanEngine;
+            this.activeEngineFlat = cleanEngine;
+            resetFallbackState();
             destroyRecognizerOnly();
+        } else if (localeChanged) {
+            resetFallbackState();
         }
 
         if (userWantsListening && (localeChanged || engineChanged)) {
             mainHandler.removeCallbacks(restartRunnable);
-            stopSessionInternal();
-            mainHandler.postDelayed(restartRunnable, 180);
+            destroyRecognizerOnly();
+            mainHandler.postDelayed(restartRunnable, 280);
         }
+    }
+
+    private void resetFallbackState() {
+        this.useMinimalIntent = false;
+        this.useOnDeviceRecognizer = false;
+        this.altEngineIndex = -1;
+        this.consecutiveHardErrors = 0;
+        this.activeEngineFlat = this.preferredEngineFlat;
+        this.alternateEngines.clear();
     }
 
     public boolean start() {
@@ -146,14 +182,20 @@ public final class VoiceTypingController {
             listener.onPermissionMissing();
             return false;
         }
-        if (currentEngineFlat.isEmpty() && !SpeechRecognizer.isRecognitionAvailable(context)) {
-            listener.onError("No speech recognition service found on this device. Install Google Speech Services or FUTO Voice Input.", false);
+
+        refreshAlternateEngines();
+        if (preferredEngineFlat.isEmpty()
+                && !SpeechRecognizer.isRecognitionAvailable(context)
+                && alternateEngines.isEmpty()
+                && !isOnDeviceAvailable(context)) {
+            listener.onError("No background speech engine found. Use Popup Mic below.", true);
             return false;
         }
+
         userWantsListening = true;
-        consecutiveErrors = 0;
-        disableLangSwitchFallback = false;
+        resetFallbackState();
         mainHandler.removeCallbacks(restartRunnable);
+        destroyRecognizerOnly();
         startSessionInternal();
         return true;
     }
@@ -161,7 +203,7 @@ public final class VoiceTypingController {
     public void stop() {
         userWantsListening = false;
         mainHandler.removeCallbacks(restartRunnable);
-        stopSessionInternal();
+        cancelAndDestroy();
         listener.onRmsChanged(0f);
         listener.onStateChanged(false, "Voice paused");
     }
@@ -169,7 +211,38 @@ public final class VoiceTypingController {
     public void destroy() {
         userWantsListening = false;
         mainHandler.removeCallbacks(restartRunnable);
-        destroyRecognizerOnly();
+        cancelAndDestroy();
+    }
+
+    private void refreshAlternateEngines() {
+        alternateEngines.clear();
+        List<EngineInfo> all = listAvailableEngines(context);
+        // Prefer Google TTS / Google Quick Search Box first if present
+        for (EngineInfo info : all) {
+            if (info.componentFlat.isEmpty() || info.componentFlat.equals(preferredEngineFlat)) {
+                continue;
+            }
+            if (info.componentFlat.contains("googlequicksearchbox")
+                    || info.componentFlat.contains("com.google.android.tts")) {
+                alternateEngines.add(0, info.componentFlat);
+            } else {
+                alternateEngines.add(info.componentFlat);
+            }
+        }
+    }
+
+    private void cancelAndDestroy() {
+        if (recognizer != null) {
+            try {
+                recognizer.cancel();
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                recognizer.destroy();
+            } catch (RuntimeException ignored) {
+            }
+            recognizer = null;
+        }
     }
 
     private void destroyRecognizerOnly() {
@@ -183,91 +256,137 @@ public final class VoiceTypingController {
     }
 
     private void ensureRecognizer() {
-        if (recognizer == null) {
-            ComponentName customCn = currentEngineFlat.isEmpty()
-                    ? null
-                    : ComponentName.unflattenFromString(currentEngineFlat);
-            if (customCn != null) {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(context, customCn);
-            } else {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(context);
-            }
-            recognizer.setRecognitionListener(new InternalRecognitionListener());
+        if (recognizer != null) return;
+
+        if (useOnDeviceRecognizer && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && isOnDeviceAvailable(context)) {
+            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
+        } else if (activeEngineFlat != null && !activeEngineFlat.isEmpty()) {
+            ComponentName customCn = ComponentName.unflattenFromString(activeEngineFlat);
+            recognizer = (customCn != null)
+                    ? SpeechRecognizer.createSpeechRecognizer(context, customCn)
+                    : SpeechRecognizer.createSpeechRecognizer(context);
+        } else {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(context);
         }
+        recognizer.setRecognitionListener(new InternalRecognitionListener());
+    }
+
+    private Intent buildRecognitionIntent() {
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLocale);
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2);
+
+        if (useMinimalIntent) {
+            // Bare-minimum maximally compatible intent (no optional extras)
+            return intent;
+        }
+
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLocale);
+
+        if (preferOffline || useOnDeviceRecognizer) {
+            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+        }
+
+        // Android 13+ (API 33): Native unspoken auto-punctuation & capitalization
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && enableAutoFormatting) {
+            intent.putExtra(
+                    RecognizerIntent.EXTRA_ENABLE_FORMATTING,
+                    RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY);
+            intent.putExtra(
+                    RecognizerIntent.EXTRA_HIDE_PARTIAL_TRAILING_PUNCTUATION,
+                    true);
+        }
+
+        // Android 14+ (API 34): Opt-in auto language switch (requires downloaded offline packs)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && enableAutoLangSwitch) {
+            ArrayList<String> allowed = new ArrayList<>();
+            allowed.add(activeLocale);
+            if (!"en-IN".equalsIgnoreCase(activeLocale)) allowed.add("en-IN");
+            if (!"hi-IN".equalsIgnoreCase(activeLocale)) allowed.add("hi-IN");
+            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
+            intent.putExtra(
+                    RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
+                    RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
+            intent.putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    allowed);
+        }
+
+        // Pass integer values for older OEM compatibility
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500);
+
+        return intent;
     }
 
     private void startSessionInternal() {
         if (!userWantsListening) return;
         try {
             ensureRecognizer();
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLocale);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, activeLocale);
-            intent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false);
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2);
-            intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.getPackageName());
-
-            if (preferOffline) {
-                intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            }
-
-            // Android 13+ (API 33): Native unspoken auto-punctuation & capitalization
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && enableAutoFormatting) {
-                intent.putExtra(
-                        RecognizerIntent.EXTRA_ENABLE_FORMATTING,
-                        RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY);
-                intent.putExtra(
-                        RecognizerIntent.EXTRA_HIDE_PARTIAL_TRAILING_PUNCTUATION,
-                        true);
-            }
-
-            // Android 14+ (API 34): Automatic language detection & switching (e.g. hi-IN <-> en-IN)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                    && enableAutoLangSwitch
-                    && !disableLangSwitchFallback) {
-                ArrayList<String> allowed = new ArrayList<>();
-                allowed.add(activeLocale);
-                if (!"en-IN".equalsIgnoreCase(activeLocale)) {
-                    allowed.add("en-IN");
-                }
-                if (!"hi-IN".equalsIgnoreCase(activeLocale)) {
-                    allowed.add("hi-IN");
-                }
-                intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
-                intent.putExtra(
-                        RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
-                        RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
-                intent.putStringArrayListExtra(
-                        RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
-                        allowed);
-            }
-
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
-
+            Intent intent = buildRecognitionIntent();
             recognizer.startListening(intent);
-            listener.onStateChanged(true, "Listening (" + activeLocale + ")…");
+            listener.onStateChanged(true, buildListeningLabel());
         } catch (RuntimeException e) {
-            userWantsListening = false;
-            listener.onError("Could not start microphone: " + e.getMessage(), false);
+            if (!tryAdvanceFallback("Start exception: " + e.getMessage())) {
+                userWantsListening = false;
+                listener.onError("Could not start inline mic (" + e.getMessage() + "). Tap Popup Mic below.", true);
+            }
         }
     }
 
-    private void stopSessionInternal() {
-        if (recognizer != null) {
-            try {
-                recognizer.stopListening();
-                recognizer.cancel();
-            } catch (RuntimeException ignored) {
-            }
+    private String buildListeningLabel() {
+        if (useOnDeviceRecognizer) return "Listening on-device (" + activeLocale + ")…";
+        if (useMinimalIntent) return "Listening safe mode (" + activeLocale + ")…";
+        return "Listening (" + activeLocale + ")…";
+    }
+
+    /**
+     * Automatically advances through fallback tiers when an OEM / speech engine fails:
+     *   1) Minimal safe intent on same engine
+     *   2) Next alternate installed RecognitionService
+     *   3) Android 12+ on-device recognizer
+     * Returns true if another fallback tier was scheduled, false if exhausted.
+     */
+    private boolean tryAdvanceFallback(String reason) {
+        if (!userWantsListening) return false;
+
+        // Tier 1: retry same engine with bare-minimum intent
+        if (!useMinimalIntent) {
+            useMinimalIntent = true;
+            cancelAndDestroy();
+            scheduleRestart(300);
+            return true;
         }
+
+        // Tier 2: try next alternate installed RecognitionService
+        if (altEngineIndex + 1 < alternateEngines.size()) {
+            altEngineIndex++;
+            activeEngineFlat = alternateEngines.get(altEngineIndex);
+            useOnDeviceRecognizer = false;
+            useMinimalIntent = true;
+            cancelAndDestroy();
+            scheduleRestart(350);
+            return true;
+        }
+
+        // Tier 3: try Android 12+ on-device recognizer
+        if (!useOnDeviceRecognizer && isOnDeviceAvailable(context)) {
+            useOnDeviceRecognizer = true;
+            useMinimalIntent = true;
+            cancelAndDestroy();
+            scheduleRestart(350);
+            return true;
+        }
+
+        return false;
     }
 
     private void scheduleRestart(long delayMs) {
-        if (userWantsListening && continuousMode) {
+        if (userWantsListening && (continuousMode || consecutiveHardErrors == 0)) {
             mainHandler.removeCallbacks(restartRunnable);
             mainHandler.postDelayed(restartRunnable, delayMs);
         } else {
@@ -277,12 +396,31 @@ public final class VoiceTypingController {
         }
     }
 
+    public static String describeError(int error) {
+        switch (error) {
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT: return "Network timeout (1)";
+            case SpeechRecognizer.ERROR_NETWORK: return "No internet for online voice (2)";
+            case SpeechRecognizer.ERROR_AUDIO: return "Mic busy / blocked in background (3)";
+            case SpeechRecognizer.ERROR_SERVER: return "Speech server error (4)";
+            case SpeechRecognizer.ERROR_CLIENT: return "Speech engine rejected request (5)";
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT: return "No speech heard (6)";
+            case SpeechRecognizer.ERROR_NO_MATCH: return "Could not match words (7)";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: return "Speech engine busy (8)";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: return "Microphone permission denied (9)";
+            case 10: return "Too many requests (10)";
+            case 11: return "Speech service disconnected (11)";
+            case 12: return "Language not supported (12)";
+            case 13: return "Language pack unavailable (13)";
+            default: return "Voice error (" + error + ")";
+        }
+    }
+
     private final class InternalRecognitionListener implements RecognitionListener {
 
         @Override
         public void onReadyForSpeech(Bundle params) {
             if (!userWantsListening) return;
-            consecutiveErrors = 0;
+            consecutiveHardErrors = 0;
             listener.onStateChanged(true, "Speak now (" + activeLocale + ")");
         }
 
@@ -329,87 +467,74 @@ public final class VoiceTypingController {
             listener.onRmsChanged(0f);
             if (!userWantsListening) return;
 
-            // API 31+ language-switch fallback (12 = LANGUAGE_NOT_SUPPORTED, 13 = LANGUAGE_UNAVAILABLE)
-            if ((error == 12 || error == 13) && !disableLangSwitchFallback && enableAutoLangSwitch) {
-                disableLangSwitchFallback = true;
-                stopSessionInternal();
-                scheduleRestart(220);
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                userWantsListening = false;
+                cancelAndDestroy();
+                listener.onPermissionMissing();
                 return;
             }
 
-            switch (error) {
-                case SpeechRecognizer.ERROR_NO_MATCH:
-                case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                    if (continuousMode) {
-                        scheduleRestart(200);
-                    } else {
-                        userWantsListening = false;
-                        listener.onStateChanged(false, "No speech detected. Tap mic to retry.");
-                    }
-                    break;
-
-                case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                    consecutiveErrors++;
-                    if (consecutiveErrors <= 3) {
-                        stopSessionInternal();
-                        scheduleRestart(450L * consecutiveErrors);
-                    } else {
-                        userWantsListening = false;
-                        listener.onError("Speech engine is busy. Tap mic again.", true);
-                    }
-                    break;
-
-                case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+            // Normal silence / no match
+            if (error == SpeechRecognizer.ERROR_NO_MATCH
+                    || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                if (continuousMode) {
+                    scheduleRestart(300);
+                } else {
                     userWantsListening = false;
-                    listener.onPermissionMissing();
-                    break;
-
-                case SpeechRecognizer.ERROR_NETWORK:
-                case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
-                    userWantsListening = false;
-                    listener.onError("Network issue for voice typing. Enable Offline Voice in Settings or install FUTO Voice Input.", true);
-                    break;
-
-                case SpeechRecognizer.ERROR_AUDIO:
-                    userWantsListening = false;
-                    listener.onError("Microphone busy or audio recording error.", true);
-                    break;
-
-                case SpeechRecognizer.ERROR_CLIENT:
-                    consecutiveErrors++;
-                    if (consecutiveErrors <= 2 && continuousMode) {
-                        scheduleRestart(350);
-                    } else {
-                        userWantsListening = false;
-                        listener.onError("Voice service reset. Tap mic to restart.", true);
-                    }
-                    break;
-
-                default:
-                    userWantsListening = false;
-                    listener.onError("Voice error (" + error + "). Tap mic to retry.", true);
-                    break;
+                    listener.onStateChanged(false, "No speech detected. Tap mic to retry.");
+                }
+                return;
             }
+
+            // Network offline: suggest Popup Mic / Offline mode clearly
+            if (error == SpeechRecognizer.ERROR_NETWORK
+                    || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
+                if (!useOnDeviceRecognizer && isOnDeviceAvailable(context)) {
+                    useOnDeviceRecognizer = true;
+                    useMinimalIntent = true;
+                    cancelAndDestroy();
+                    scheduleRestart(300);
+                    return;
+                }
+                userWantsListening = false;
+                cancelAndDestroy();
+                listener.onError(describeError(error) + ". Check internet or tap Popup Mic.", true);
+                return;
+            }
+
+            // Hard engine errors (3 AUDIO, 4 SERVER, 5 CLIENT, 8 BUSY, 10, 11, 12, 13):
+            // destroy recognizer and try next automatic fallback tier!
+            consecutiveHardErrors++;
+            if (tryAdvanceFallback(describeError(error))) {
+                return;
+            }
+
+            // All inline tiers exhausted -> stop cleanly and guide to guaranteed Popup Mic
+            userWantsListening = false;
+            cancelAndDestroy();
+            listener.onError(describeError(error) + ". Tap Popup Mic below (works on all phones).", true);
         }
 
         @Override
         public void onResults(Bundle results) {
             listener.onRmsChanged(0f);
             if (!userWantsListening) return;
+            consecutiveHardErrors = 0;
+
             ArrayList<String> matches = results != null
                     ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     : null;
             if (matches != null && !matches.isEmpty() && matches.get(0) != null) {
                 String formatted = matches.get(0);
-                // Per Android API 33 docs, when EXTRA_ENABLE_FORMATTING is set,
-                // index 0 is formatted text and index 1 is raw unformatted text.
                 String raw = (matches.size() > 1 && matches.get(1) != null)
                         ? matches.get(1)
                         : formatted;
                 listener.onFinalResult(formatted, raw);
             }
+
             if (userWantsListening && continuousMode) {
-                scheduleRestart(180);
+                // Slight breathing room prevents ERROR_RECOGNIZER_BUSY on Samsung/MIUI
+                scheduleRestart(320);
             } else {
                 userWantsListening = false;
                 listener.onStateChanged(false, "Tap mic to speak");

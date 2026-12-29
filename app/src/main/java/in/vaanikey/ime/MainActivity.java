@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -13,6 +14,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -40,6 +43,7 @@ import java.util.List;
 public class MainActivity extends Activity {
 
     private static final int REQ_RECORD_AUDIO = 1001;
+    private static final int REQ_VOICE_TEST = 1002;
 
     private VaaniPrefs prefs;
     private TextView micStatusBadge;
@@ -60,6 +64,31 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshSetupStatus();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VOICE_TEST && resultCode == RESULT_OK && data != null) {
+            ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (results != null && !results.isEmpty() && results.get(0) != null) {
+                String raw = results.get(0);
+                VoiceCommandProcessor.Result res = VoiceCommandProcessor.processUtterance(
+                        raw,
+                        prefs.getActiveLanguage(),
+                        prefs.getScriptMode(),
+                        true,
+                        prefs.isSmartPunctuation(),
+                        prefs.isUsePurnaViram(),
+                        prefs.isAutoPunctuation(),
+                        prefs.isCleanFillers(),
+                        prefs.getCustomDictionary());
+                String out = (res.text != null && !res.text.isEmpty()) ? res.text : raw;
+                testPad.setText(out);
+                demoPreview.setText("Voice Test Raw:\n" + raw + "\n\nProcessed Output:\n" + out);
+                Toast.makeText(this, "Voice typing works!", Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     @Override
@@ -202,7 +231,7 @@ public class MainActivity extends Activity {
                 "Removes 'umm'/'अम्म' and stutters while keeping 'धीरे धीरे', 'बार बार'",
                 prefs.isCleanFillers(), prefs::setCleanFillers));
         voiceCard.addView(makeSwitch("Auto language switch (hi-IN ↔ en-IN)",
-                "Uses Android 14+ detection in Mixed mode (safe auto-fallback if pack missing)",
+                "Optional: enable only if both Hindi & English offline voice packs are downloaded",
                 prefs.isAutoLangSwitch(), prefs::setAutoLangSwitch));
         voiceCard.addView(makeSwitch("Continuous hands-free listening",
                 "Auto-restarts mic after pauses until you tap Stop",
@@ -245,8 +274,34 @@ public class MainActivity extends Activity {
         });
         voiceCard.addView(engineGroup);
 
+        boolean recAvail = SpeechRecognizer.isRecognitionAvailable(this);
+        boolean onDeviceAvail = VoiceTypingController.isOnDeviceAvailable(this);
+        TextView diagText = new TextView(this);
+        diagText.setText("Voice Diagnostics: System Recognizer = " + (recAvail ? "Available ✓" : "Missing ✗")
+                + "  •  On-Device = " + (onDeviceAvail ? "Yes ✓" : "No")
+                + "  •  Installed Engines = " + Math.max(0, engines.size() - 1));
+        diagText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        diagText.setTextColor(Color.parseColor("#334E58"));
+        diagText.setPadding(dp(2), dp(8), dp(2), dp(6));
+        voiceCard.addView(diagText);
+
+        Button testVoiceBtn = secondaryButton("Test Voice Input Now (Popup Mic)", v -> {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lp.voiceLocale);
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now (" + lp.nativeName + ")…");
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2);
+            try {
+                startActivityForResult(intent, REQ_VOICE_TEST);
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "No speech recognition app found. Enable Google App or install FUTO Voice Input.", Toast.LENGTH_LONG).show();
+            }
+        });
+        voiceCard.addView(testVoiceBtn, matchWrapMargin(0, dp(2), 0, dp(6)));
+
         TextView engineTip = new TextView(this);
-        engineTip.setText("Tip: System Default (Google Speech Services) gives the fastest & best free Hinglish accuracy on most phones. For 100% offline Whisper, you can install open-source FUTO Voice Input and select it above.");
+        engineTip.setText("Tip: System Default (Google Speech Services) gives the best free Hinglish accuracy. If your phone blocks background mic capture, VaaniKey's Popup Mic fallback works on every Android phone.");
         engineTip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         engineTip.setTextColor(Color.parseColor("#546E7A"));
         engineTip.setPadding(dp(2), dp(2), dp(2), 0);

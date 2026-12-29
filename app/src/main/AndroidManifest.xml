@@ -6,11 +6,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Required on Android 11+ (API 30+) to bind system SpeechRecognizer -->
+    <!-- Required on Android 11+ (API 30+) to bind system SpeechRecognizer and voice dialog -->
     <queries>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.tts" />
     </queries>
 
     <application
@@ -46,6 +51,14 @@
             android:exported="false"
             android:label="@string/commands_title"
             android:parentActivityName=".MainActivity" />
+
+        <!-- Transparent Foreground Popup Mic Fallback (works on all OEM ROMs) -->
+        <activity
+            android:name=".VoiceCaptureActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- System Input Method Service (VaaniKey Multilingual Voice Keyboard) -->
         <service

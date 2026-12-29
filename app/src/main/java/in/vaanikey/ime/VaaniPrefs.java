@@ -247,7 +247,7 @@ public final class VaaniPrefs {
     }
 
     public boolean isAutoLangSwitch() {
-        return prefs.getBoolean(KEY_AUTO_LANG_SWITCH, true);
+        return prefs.getBoolean(KEY_AUTO_LANG_SWITCH, false);
     }
 
     public void setAutoLangSwitch(boolean value) {
