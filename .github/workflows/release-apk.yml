@@ -41,6 +41,7 @@ jobs:
             app/src/main/java/in/vaanikey/ime/ScriptSeparatorEngine.java \
             app/src/main/java/in/vaanikey/ime/AutoPunctuationEngine.java \
             app/src/main/java/in/vaanikey/ime/DictationSessionBuffer.java \
+            app/src/main/java/in/vaanikey/ime/DiagnosticLogBuffer.java \
             app/src/main/java/in/vaanikey/ime/VoiceCommandProcessor.java \
             app/src/main/java/in/vaanikey/ime/VersionUtils.java \
             app/src/test/java/in/vaanikey/ime/CoreEngineTests.java
@@ -67,7 +68,7 @@ jobs:
             --java build-ci/gen \
             --min-sdk-version 24 \
             --target-sdk-version 35 \
-            --version-code 4 \
+            --version-code 5 \
             --version-name "${TAG_NAME#v}" \
             --auto-add-overlay \
             build-ci/compiled_res.zip

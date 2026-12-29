@@ -25,6 +25,7 @@ public final class CoreEngineTests {
         testExpandedHinglishDictionary();
         testVersionUtils();
         testDictationSessionBuffer();
+        testDiagnosticLogBuffer();
 
         System.out.println("=================================");
         System.out.println("Tests passed: " + passed + ", failed: " + failed);
@@ -264,6 +265,57 @@ public final class CoreEngineTests {
                 "मुझे Android phone में",
                 "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, new java.util.HashMap<>());
         assertEquals("No premature । on incomplete chunk", "मुझे Android phone में", mid.text);
+    }
+
+    private static void testDiagnosticLogBuffer() {
+        DiagnosticLogBuffer buf = new DiagnosticLogBuffer(50);
+        buf.add(DiagnosticLogBuffer.Category.VOICE, "SESSION_START", "#1 T0:full locale=hi-IN");
+        buf.add(DiagnosticLogBuffer.Category.ERROR, "VOICE_ERR", "Speech engine busy (8)");
+        buf.add(DiagnosticLogBuffer.Category.TEXT, "COMMIT", "ok=true out=\"नमस्ते\" (len=6)");
+
+        assertEquals("Total entries", 3, buf.size());
+        assertEquals("Error count", 1, buf.countByCategory(DiagnosticLogBuffer.Category.ERROR));
+        assertEquals("Voice filter count", 1, buf.getEntries(DiagnosticLogBuffer.Category.VOICE, true).size());
+
+        // Newest-first ordering check
+        List<DiagnosticLogBuffer.Entry> newest = buf.getEntries(DiagnosticLogBuffer.Category.ALL, true);
+        assertEquals("Newest entry first", "COMMIT", newest.get(0).tag);
+        assertEquals("Oldest entry last", "SESSION_START", newest.get(2).tag);
+
+        // Password redaction and text-disabled redaction
+        assertEquals("Password redacted", "[REDACTED:password]",
+                DiagnosticLogBuffer.describeText("secret123", true, true));
+        assertEquals("Text disabled shows length only", "<len=6>",
+                DiagnosticLogBuffer.describeText("नमस्ते", false, false));
+        assertEquals("Text escaped cleanly", "\"a\\nb\" (len=3)",
+                DiagnosticLogBuffer.describeText("a\nb", true, false));
+
+        // Candidate formatting with confidence scores
+        List<String> cands = java.util.Arrays.asList("मुझे घर जाना है", "मुझे घर जाना");
+        float[] scores = new float[]{0.92f, 0.71f};
+        String candStr = DiagnosticLogBuffer.describeCandidates(cands, scores, true, false);
+        assertTrue("Candidates contain #0", candStr.contains("#0=\"मुझे घर जाना है\" (len=15) conf=0.92"));
+        assertTrue("Candidates contain #1", candStr.contains("#1=\"मुझे घर जाना\" (len=12) conf=0.71"));
+
+        // Line formatting and round-trip parsing
+        String line = newest.get(1).formatLine();
+        DiagnosticLogBuffer.Entry parsed = DiagnosticLogBuffer.parseLine(line);
+        assertTrue("Parsed entry not null", parsed != null);
+        assertEquals("Parsed category", DiagnosticLogBuffer.Category.ERROR, parsed.category);
+        assertEquals("Parsed tag", "VOICE_ERR", parsed.tag);
+        assertEquals("Parsed message", "Speech engine busy (8)", parsed.message);
+
+        // Bounded ring buffer evicts oldest entries
+        for (int i = 0; i < 60; i++) {
+            buf.add(DiagnosticLogBuffer.Category.IME, "EVT", "msg-" + i);
+        }
+        assertEquals("Buffer stays bounded at max 50", 50, buf.size());
+        assertEquals("Newest retained", "msg-59", buf.getEntries(DiagnosticLogBuffer.Category.ALL, true).get(0).message);
+
+        // Report contains header and entries
+        String report = buf.formatReport("HEADER", DiagnosticLogBuffer.Category.IME);
+        assertTrue("Report has header", report.startsWith("HEADER\n"));
+        assertTrue("Report has entry", report.contains("[IME/EVT] msg-59"));
     }
 
     private static void checkCmd(

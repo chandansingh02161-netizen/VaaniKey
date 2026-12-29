@@ -47,6 +47,8 @@ public final class VaaniPrefs {
     private static final String KEY_LAST_UPDATE_CHECK = "last_update_check_ms";
     private static final String KEY_LIVE_COMPOSING = "live_composing_in_app";
     private static final String KEY_PAUSE_TOLERANCE_MS = "pause_tolerance_ms";
+    private static final String KEY_DIAGNOSTIC_LOGGING = "diagnostic_logging_enabled";
+    private static final String KEY_LOG_INCLUDE_TEXT = "diagnostic_log_include_text";
 
     private final SharedPreferences prefs;
 
@@ -297,6 +299,22 @@ public final class VaaniPrefs {
     public void setPauseToleranceMs(int ms) {
         int clamped = Math.max(1800, Math.min(6000, ms));
         prefs.edit().putInt(KEY_PAUSE_TOLERANCE_MS, clamped).apply();
+    }
+
+    public boolean isDiagnosticLoggingEnabled() {
+        return prefs.getBoolean(KEY_DIAGNOSTIC_LOGGING, true);
+    }
+
+    public void setDiagnosticLoggingEnabled(boolean value) {
+        prefs.edit().putBoolean(KEY_DIAGNOSTIC_LOGGING, value).apply();
+    }
+
+    public boolean isLogIncludeText() {
+        return prefs.getBoolean(KEY_LOG_INCLUDE_TEXT, true);
+    }
+
+    public void setLogIncludeText(boolean value) {
+        prefs.edit().putBoolean(KEY_LOG_INCLUDE_TEXT, value).apply();
     }
 
     public Map<String, String> getCustomDictionary() {

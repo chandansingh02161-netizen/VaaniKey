@@ -4,6 +4,7 @@
     <string name="ime_name">VaaniKey Voice Keyboard</string>
     <string name="dictionary_title">Custom Script Dictionary</string>
     <string name="commands_title">Voice Commands Guide</string>
+    <string name="logs_title">Diagnostic Logs</string>
 
     <string name="subtype_en_in">English (India)</string>
     <string name="subtype_hi_in">हिन्दी (Hindi)</string>

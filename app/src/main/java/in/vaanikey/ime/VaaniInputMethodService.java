@@ -93,6 +93,7 @@ public class VaaniInputMethodService extends InputMethodService {
     private Button toolbarMicBtn;
     private Button toolbarModeBtn;
     private Button toolbarUndoBtn;
+    private Button toolbarLogBtn;
     private Button voiceBigMicBtn;
     private Button voicePopupBtn;
     private TextView voiceStatusText;
@@ -105,6 +106,8 @@ public class VaaniInputMethodService extends InputMethodService {
     private boolean capsLock = false;
     private boolean voicePanelVisible = false;
     private boolean isPasswordField = false;
+    private boolean composingActive = false;
+    private boolean composingLeadingSpace = false;
     private int currentImeAction = EditorInfo.IME_ACTION_NONE;
     private String lastPartialText = "";
 
@@ -114,10 +117,12 @@ public class VaaniInputMethodService extends InputMethodService {
     public void onCreate() {
         super.onCreate();
         prefs = new VaaniPrefs(this);
+        VaaniLogger.init(this);
         feedback = new FeedbackHelper(this);
         palette = ThemePalette.forName(prefs.getThemeName());
         voiceController = new VoiceTypingController(this, new VoiceListenerImpl());
         syncVoiceConfig();
+        VaaniLogger.ime("CREATE", "VaaniInputMethodService created");
     }
 
     @Override
@@ -148,10 +153,24 @@ public class VaaniInputMethodService extends InputMethodService {
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        VaaniLogger.syncPrefs(prefs);
         palette = ThemePalette.forName(prefs.getThemeName());
         isPasswordField = checkPasswordField(info);
         currentImeAction = resolveImeAction(info);
+        composingActive = false;
+        composingLeadingSpace = false;
         syncVoiceConfig();
+
+        String pkg = info != null && info.packageName != null ? info.packageName : "<unknown>";
+        int inputType = info != null ? info.inputType : 0;
+        VaaniLogger.ime("START_INPUT", "pkg=" + pkg
+                + " restarting=" + restarting
+                + " inputType=0x" + Integer.toHexString(inputType)
+                + " action=" + currentImeAction
+                + " isPwd=" + isPasswordField
+                + " hasIC=" + (getCurrentInputConnection() != null)
+                + " lang=" + prefs.getActiveLanguage()
+                + " mode=" + prefs.getScriptMode().name());
 
         if (isPasswordField && voiceController.isListening()) {
             voiceController.stop();
@@ -168,6 +187,9 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private void flushPendingExternalVoiceResult() {
         if (isPasswordField) {
+            if (pendingExternalFormatted != null) {
+                VaaniLogger.popup("FLUSH_SKIP", "password field — external result dropped");
+            }
             pendingExternalFormatted = null;
             pendingExternalRaw = null;
             return;
@@ -177,17 +199,26 @@ public class VaaniInputMethodService extends InputMethodService {
         if (formatted != null && !formatted.isEmpty()) {
             pendingExternalFormatted = null;
             pendingExternalRaw = null;
-            handler.postDelayed(() -> handleFinalVoiceResult(formatted, raw != null ? raw : formatted), 120);
+            VaaniLogger.popup("FLUSH_SCHED", "delay=120ms " + VaaniLogger.describeText(formatted, false));
+            handler.postDelayed(() -> {
+                boolean hasIc = getCurrentInputConnection() != null;
+                VaaniLogger.popup("FLUSH_RUN", "hasIC=" + hasIc + " " + VaaniLogger.describeText(formatted, false));
+                handleFinalVoiceResult(formatted, raw != null ? raw : formatted);
+            }, 120);
         }
     }
 
     @Override
     public void onFinishInputView(boolean finishingInput) {
+        VaaniLogger.ime("FINISH_INPUT", "finishing=" + finishingInput
+                + " listening=" + (voiceController != null && voiceController.isListening())
+                + " composing=" + composingActive);
         dismissAltPopup();
         stopBackspaceRepeat();
         if (voiceController != null && voiceController.isListening()) {
             voiceController.stop();
         }
+        clearComposingPreview();
         super.onFinishInputView(finishingInput);
     }
 
@@ -280,8 +311,14 @@ public class VaaniInputMethodService extends InputMethodService {
         toolbarUndoBtn.setOnClickListener(v -> performUndo());
         toolbarRow.addView(toolbarUndoBtn);
 
-        // 4. Settings Button
-        Button settingsBtn = createToolbarButton("⚙", dp(48), 0f);
+        // 4. Diagnostic Log Button (one-tap investigation of voice/typing accuracy)
+        toolbarLogBtn = createToolbarButton("📋", dp(44), 0f);
+        toolbarLogBtn.setContentDescription(isHindiAnn() ? "डायग्नोस्टिक लॉग खोलें" : "Open diagnostic logs");
+        toolbarLogBtn.setOnClickListener(v -> openLogViewer());
+        toolbarRow.addView(toolbarLogBtn);
+
+        // 5. Settings Button
+        Button settingsBtn = createToolbarButton("⚙", dp(44), 0f);
         settingsBtn.setContentDescription(isHindiAnn() ? "कीबोर्ड सेटिंग्स खोलें" : "Open VaaniKey settings");
         settingsBtn.setOnClickListener(v -> openCompanionApp());
         toolbarRow.addView(settingsBtn);
@@ -374,6 +411,7 @@ public class VaaniInputMethodService extends InputMethodService {
         row1.addView(createVoiceActionBtn("↶ Undo", "Undo last voice action", v -> performUndo()));
         row1.addView(createVoiceActionBtn("⌫ Word", "Delete last word", v -> deleteLastWord()));
         row1.addView(createVoiceActionBtn("Clear", "Clear all text in this box", v -> clearAllText()));
+        row1.addView(createVoiceActionBtn("📋 Log", isHindiAnn() ? "डायग्नोस्टिक लॉग खोलें" : "Open diagnostic logs", v -> openLogViewer()));
         voicePanel.addView(row1, matchWrapWithMargins(0, 0, 0, dp(4)));
 
         // Voice Editing Action Row 2
@@ -462,6 +500,13 @@ public class VaaniInputMethodService extends InputMethodService {
         toolbarUndoBtn.setContentDescription(hasUndo
                 ? (isHindiAnn() ? "पिछला बदलाव वापस करें" : "Undo last voice action")
                 : (isHindiAnn() ? "वापस करने के लिए कुछ नहीं" : "Nothing to undo"));
+
+        // Log button styling
+        if (toolbarLogBtn != null) {
+            toolbarLogBtn.setBackground(makeKeyBg(palette.chipBg, palette.keyPressedBg, palette.keyBorder, 8));
+            toolbarLogBtn.setTextColor(palette.chipText);
+            toolbarLogBtn.setContentDescription(isHindiAnn() ? "डायग्नोस्टिक लॉग खोलें" : "Open diagnostic logs");
+        }
 
         // Settings button styling (last child of toolbarRow)
         View settingsBtn = toolbarRow.getChildAt(toolbarRow.getChildCount() - 1);
@@ -905,32 +950,58 @@ public class VaaniInputMethodService extends InputMethodService {
     private void commitDictatedText(String text) {
         if (text == null || text.isEmpty()) return;
         InputConnection ic = getCurrentInputConnection();
-        if (ic == null) return;
+        if (ic == null) {
+            VaaniLogger.error("COMMIT", "InputConnection is null — text dropped! " + VaaniLogger.describeText(text, isPasswordField));
+            composingActive = false;
+            composingLeadingSpace = false;
+            return;
+        }
 
-        // Smart space before appended text unless starting fresh or beginning with punctuation/newline
-        CharSequence before = ic.getTextBeforeCursor(2, 0);
-        boolean needsLeadingSpace = false;
-        if (before != null && before.length() > 0) {
-            char prev = before.charAt(before.length() - 1);
-            char first = text.charAt(0);
-            if (!Character.isWhitespace(prev)
-                    && first != '\n'
-                    && first != ','
-                    && first != '.'
-                    && first != '।'
-                    && first != '?'
-                    && first != '!'
-                    && first != ':'
-                    && first != ';'
-                    && first != ')') {
-                needsLeadingSpace = true;
+        boolean wasComposing = composingActive;
+        char first = text.charAt(0);
+        boolean startsWithNoSpaceChar = (first == '\n'
+                || first == ','
+                || first == '.'
+                || first == '।'
+                || first == '?'
+                || first == '!'
+                || first == ':'
+                || first == ';'
+                || first == ')');
+
+        boolean needsLeadingSpace;
+        String beforeDebug;
+        if (wasComposing) {
+            // Use the space decision captured BEFORE the composing span was inserted
+            needsLeadingSpace = composingLeadingSpace && !startsWithNoSpaceChar;
+            beforeDebug = "<before-compose leadingSpace=" + composingLeadingSpace + ">";
+        } else {
+            CharSequence before = ic.getTextBeforeCursor(2, 0);
+            beforeDebug = VaaniLogger.describeText(before != null ? before.toString() : null, isPasswordField);
+            needsLeadingSpace = false;
+            if (before != null && before.length() > 0) {
+                char prev = before.charAt(before.length() - 1);
+                if (!Character.isWhitespace(prev) && !startsWithNoSpaceChar) {
+                    needsLeadingSpace = true;
+                }
             }
         }
+
         String finalCommit = (needsLeadingSpace ? " " : "") + text;
-        ic.beginBatchEdit();
-        ic.commitText(finalCommit, 1);
-        ic.finishComposingText();
-        ic.endBatchEdit();
+        boolean beginOk = ic.beginBatchEdit();
+        boolean commitOk = ic.commitText(finalCommit, 1);
+        boolean finishOk = ic.finishComposingText();
+        boolean endOk = ic.endBatchEdit();
+        composingActive = false;
+        composingLeadingSpace = false;
+
+        VaaniLogger.text("COMMIT", "ok=" + commitOk
+                + " wasComposing=" + wasComposing
+                + " space=" + needsLeadingSpace
+                + " batch=" + beginOk + "/" + finishOk + "/" + endOk
+                + " before=" + beforeDebug
+                + " out=" + VaaniLogger.describeText(finalCommit, isPasswordField));
+
         undoStack.push(new UndoRecord(UndoType.COMMIT, finalCommit, finalCommit.length()));
         // Update Undo button in-place so TalkBack focus stays steady during long dictation
         if (toolbarUndoBtn != null) {
@@ -945,20 +1016,36 @@ public class VaaniInputMethodService extends InputMethodService {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         if (text == null || text.isEmpty()) {
-            ic.setComposingText("", 1);
-            ic.finishComposingText();
+            clearComposingPreview();
             return;
         }
-        CharSequence before = ic.getTextBeforeCursor(2, 0);
-        boolean needsSpace = before != null && before.length() > 0
-                && !Character.isWhitespace(before.charAt(before.length() - 1));
-        ic.setComposingText((needsSpace ? " " : "") + text, 1);
+        if (!composingActive) {
+            CharSequence before = ic.getTextBeforeCursor(2, 0);
+            composingLeadingSpace = before != null && before.length() > 0
+                    && !Character.isWhitespace(before.charAt(before.length() - 1));
+        }
+        boolean ok = ic.setComposingText((composingLeadingSpace ? " " : "") + text, 1);
+        composingActive = ok;
+        VaaniLogger.text("COMPOSE", "ok=" + ok
+                + " leadSpace=" + composingLeadingSpace
+                + " text=" + VaaniLogger.describeText(text, isPasswordField));
     }
 
     private void clearComposingPreview() {
+        if (!composingActive) {
+            composingLeadingSpace = false;
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
+        composingActive = false;
+        composingLeadingSpace = false;
         if (ic == null) return;
-        ic.finishComposingText();
+        // Erase the active composing span instead of finalizing it permanently
+        ic.beginBatchEdit();
+        boolean cleared = ic.setComposingText("", 1);
+        boolean finished = ic.finishComposingText();
+        ic.endBatchEdit();
+        VaaniLogger.text("COMPOSE_CLEAR", "cleared=" + cleared + " finished=" + finished);
     }
 
     private void commitDirectText(String text) {
@@ -1021,6 +1108,8 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private void startVoiceIfAllowed() {
         dictationBuffer.resetSession();
+        composingActive = false;
+        composingLeadingSpace = false;
         if (voicePopupBtn != null) {
             voicePopupBtn.setText("🎙 Popup Mic (Fallback)");
             voicePopupBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 8));
@@ -1050,9 +1139,12 @@ public class VaaniInputMethodService extends InputMethodService {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         intent.putExtra(VoiceCaptureActivity.EXTRA_LOCALE, voiceController.getActiveLocale());
         intent.putExtra(VoiceCaptureActivity.EXTRA_PREFER_OFFLINE, prefs.isPreferOffline());
+        intent.putExtra(VoiceCaptureActivity.EXTRA_AUTO_FORMATTING, prefs.isAutoPunctuation());
+        intent.putExtra(VoiceCaptureActivity.EXTRA_SILENCE_MS, (long) prefs.getPauseToleranceMs());
         try {
             startActivity(intent);
         } catch (RuntimeException e) {
+            VaaniLogger.error("POPUP_ERR", "startActivity failed: " + e.getMessage());
             updateVoicePanelVisualState(false, "Could not open Popup Mic: " + e.getMessage());
             announceSmart("Could not open Popup Mic.");
         }
@@ -1176,6 +1268,21 @@ public class VaaniInputMethodService extends InputMethodService {
         Intent intent = new Intent(this, MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
+    }
+
+    private void openLogViewer() {
+        feedback.vibrateKey(prefs.isHapticEnabled());
+        if (voiceController != null && voiceController.isListening()) {
+            voiceController.stop();
+        }
+        Intent intent = new Intent(this, LogActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(intent);
+        } catch (RuntimeException e) {
+            VaaniLogger.error("LOG_OPEN", "Failed to open LogActivity: " + e.getMessage());
+            announceSmart("Could not open diagnostic logs.");
+        }
     }
 
     private void attachOptionalLiftToType(View btn, Runnable action) {
@@ -1394,9 +1501,13 @@ public class VaaniInputMethodService extends InputMethodService {
     }
 
     private void handleFinalVoiceResult(String formattedText, String rawText) {
+        if (isPasswordField) {
+            clearComposingPreview();
+            return;
+        }
         Map<String, String> customDict = prefs.getCustomDictionary();
 
-        // Check raw unformatted utterance first for spoken control/edit commands
+        // Check top utterance (punctuation-stripped) for spoken control/edit commands
         VoiceCommandProcessor.Result rawCheck = VoiceCommandProcessor.processUtterance(
                 rawText,
                 prefs.getActiveLanguage(),
@@ -1425,9 +1536,20 @@ public class VaaniInputMethodService extends InputMethodService {
                     customDict);
         }
 
+        if (res.action != VoiceCommandProcessor.Action.COMMIT_TEXT) {
+            VaaniLogger.text("CMD", "action=" + res.action.name()
+                    + " lang=" + prefs.getActiveLanguage()
+                    + " input=" + VaaniLogger.describeText(formattedText, false));
+        }
+
         switch (res.action) {
             case COMMIT_TEXT:
                 String deduped = dictationBuffer.deduplicateAndRecord(res.text);
+                VaaniLogger.text("PIPELINE", "lang=" + prefs.getActiveLanguage()
+                        + " mode=" + prefs.getScriptMode().name()
+                        + " raw=" + VaaniLogger.describeText(formattedText, false)
+                        + " proc=" + VaaniLogger.describeText(res.text, false)
+                        + " dedup=" + VaaniLogger.describeText(deduped, false));
                 if (!deduped.isEmpty()) {
                     commitDictatedText(deduped);
                     feedback.playChunkCommitCue(prefs.isSoundCuesEnabled());
@@ -1435,6 +1557,7 @@ public class VaaniInputMethodService extends InputMethodService {
                         voicePreviewText.setText("✓ " + deduped);
                     }
                 } else {
+                    VaaniLogger.text("DEDUP_DROP", "Duplicate echo dropped: " + VaaniLogger.describeText(res.text, false));
                     clearComposingPreview();
                 }
                 break;

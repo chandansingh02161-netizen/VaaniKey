@@ -65,6 +65,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new VaaniPrefs(this);
+        VaaniLogger.init(this);
         buildUi();
         maybeAutoCheckUpdates();
     }
@@ -72,6 +73,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        VaaniLogger.syncPrefs(prefs);
         refreshSetupStatus();
         if (pendingDownloadedApk != null && pendingDownloadedApk.exists()
                 && AppUpdater.canInstallPackages(this)) {
@@ -84,9 +86,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_VOICE_TEST && resultCode == RESULT_OK && data != null) {
-            ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            if (results != null && !results.isEmpty() && results.get(0) != null) {
+        if (requestCode == REQ_VOICE_TEST) {
+            ArrayList<String> results = (data != null)
+                    ? data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    : null;
+            float[] scores = (data != null)
+                    ? data.getFloatArrayExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES)
+                    : null;
+            VaaniLogger.popup("TEST_RESULT", "resultCode=" + resultCode
+                    + " candidates=" + VaaniLogger.describeCandidates(results, scores, false));
+
+            if (resultCode == RESULT_OK && results != null && !results.isEmpty() && results.get(0) != null) {
                 String raw = results.get(0);
                 VoiceCommandProcessor.Result res = VoiceCommandProcessor.processUtterance(
                         raw,
@@ -99,6 +109,8 @@ public class MainActivity extends Activity {
                         prefs.isCleanFillers(),
                         prefs.getCustomDictionary());
                 String out = (res.text != null && !res.text.isEmpty()) ? res.text : raw;
+                VaaniLogger.text("TEST_PIPELINE", "raw=" + VaaniLogger.describeText(raw, false)
+                        + " out=" + VaaniLogger.describeText(out, false));
                 testPad.setText(out);
                 demoPreview.setText("Voice Test Raw:\n" + raw + "\n\nProcessed Output:\n" + out);
                 Toast.makeText(this, "Voice typing works!", Toast.LENGTH_SHORT).show();
@@ -329,8 +341,14 @@ public class MainActivity extends Activity {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lp.voiceLocale);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lp.voiceLocale);
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now (" + lp.nativeName + ")…");
-            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+            long silenceMs = prefs.getPauseToleranceMs();
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4000L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    Math.max(1500L, silenceMs - 1000L));
             try {
                 startActivityForResult(intent, REQ_VOICE_TEST);
             } catch (ActivityNotFoundException e) {
@@ -441,7 +459,7 @@ public class MainActivity extends Activity {
 
         // 7. Tools & Reference Card
         LinearLayout toolsCard = createCard(Color.WHITE, Color.parseColor("#D0DCE2"));
-        toolsCard.addView(sectionHeading("7. Dictionary & Voice Commands"));
+        toolsCard.addView(sectionHeading("7. Dictionary, Commands & Diagnostic Logs"));
         Button dictBtn = secondaryButton(
                 "Custom Script Dictionary (" + ScriptSeparatorEngine.getBuiltInDictionarySize() + "+ built-in)",
                 v -> startActivity(new Intent(this, DictionaryActivity.class)));
@@ -450,7 +468,17 @@ public class MainActivity extends Activity {
         Button cmdBtn = secondaryButton(
                 "View Voice Commands Guide (Hindi & English)",
                 v -> startActivity(new Intent(this, CommandsGuideActivity.class)));
-        toolsCard.addView(cmdBtn, matchWrapMargin(0, 0, 0, dp(4)));
+        toolsCard.addView(cmdBtn, matchWrapMargin(0, 0, 0, dp(8)));
+
+        toolsCard.addView(makeSwitch("Enable diagnostic logging (लॉग चालू रखें)",
+                "Saves local voice/typing logs on device to investigate accuracy issues (password fields redacted)",
+                prefs.isDiagnosticLoggingEnabled(),
+                val -> VaaniLogger.setEnabled(this, val)));
+
+        Button logBtn = primaryButton(
+                "📋 Open Diagnostic Logs (लॉग देखें)",
+                v -> startActivity(new Intent(this, LogActivity.class)));
+        toolsCard.addView(logBtn, matchWrapMargin(0, dp(4), 0, dp(4)));
         content.addView(toolsCard, cardLp());
 
         // 8. In-App Updates Card (powered by GitHub Releases)
