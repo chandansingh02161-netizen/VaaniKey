@@ -1,9 +1,15 @@
 package in.vaanikey.ime;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Separates languages into their own scripts during voice typing.
@@ -38,11 +44,38 @@ public final class ScriptSeparatorEngine {
         }
     }
 
-    // Multi-word Devanagari phrases mapped to English spellings (checked first)
+    // Multi-word Devanagari phrases mapped to English spellings (checked first, longest-first with boundary checks)
     private static final Map<String, String> PHRASE_MAP = new LinkedHashMap<>();
 
-    // Single-word Devanagari -> English mappings
+    // Single-word Devanagari -> English mappings (collision-free entries only)
     private static final Map<String, String> DEVA_TO_EN = new HashMap<>();
+
+    // English aux/modal/verb tokens that safely disambiguate Hindi homophones like आई/दे/वी/शी
+    private static final Set<String> ENGLISH_PRONOUN_FOLLOWERS = new HashSet<>(Arrays.asList(
+            "will", "am", "is", "are", "was", "were", "have", "has", "had",
+            "can", "could", "would", "should", "might", "must",
+            "do", "does", "did", "don't", "doesn't", "didn't", "won't", "can't", "isn't",
+            "want", "need", "think", "know", "tell", "told", "say", "said",
+            "like", "love", "just", "also", "really", "already", "always", "never",
+            "see", "get", "got", "go", "going", "went", "make", "made", "take", "give",
+            "try", "tried", "use", "used", "find", "found", "check", "checked",
+            "fix", "fixed", "work", "working", "send", "sent", "feel", "hope", "mean",
+            "look", "still", "actually", "basically", "only", "even", "happen", "happened"
+    ));
+
+    // Context tokens that indicate Devanagari "एंड"/"ऐंड" means English "end" rather than "and"
+    private static final Set<String> END_PREV_CONTEXT = new HashSet<>(Arrays.asList(
+            "द", "the", "बैक", "back", "फ्रंट", "front", "फ़्रंट",
+            "हाई", "high", "लो", "low", "डेड", "dead",
+            "लास्ट", "last", "वीक", "week", "मंथ", "month", "ईयर", "year", "डे", "day"
+    ));
+
+    private static final Set<String> END_NEXT_CONTEXT = new HashSet<>(Arrays.asList(
+            "डेट", "date", "टाइम", "time", "पॉइंट", "point", "यूजर", "user", "यूज़र",
+            "करो", "करना", "कर", "किया", "करते", "करता", "करती",
+            "हो", "होता", "होती", "होगा", "होगी", "गया", "गई", "गये",
+            "में", "पर", "तक", "से", "of", "ऑफ", "ऑफ़"
+    ));
 
     static {
         // Multi-word brand & technical phrases
@@ -61,6 +94,9 @@ public final class ScriptSeparatorEngine {
         PHRASE_MAP.put("एंड्रॉयड फोन", "Android phone");
         PHRASE_MAP.put("स्मार्ट फोन", "smartphone");
         PHRASE_MAP.put("गूगल असिस्टेंट", "Google Assistant");
+        PHRASE_MAP.put("गूगल पे", "Google Pay");
+        PHRASE_MAP.put("फोन पे", "PhonePe");
+        PHRASE_MAP.put("फ़ोन पे", "PhonePe");
         PHRASE_MAP.put("प्ले स्टोर", "Play Store");
         PHRASE_MAP.put("स्क्रीन रीडर", "screen reader");
         PHRASE_MAP.put("स्क्रीन शॉट", "screenshot");
@@ -69,6 +105,135 @@ public final class ScriptSeparatorEngine {
         PHRASE_MAP.put("ऑन लाइन", "online");
         PHRASE_MAP.put("ऑफ लाइन", "offline");
         PHRASE_MAP.put("थैंक यू", "thank you");
+
+        // Unambiguous compounds for words whose standalone form collides with Hindi/Marathi
+        // ("की" = Hindi possessive/कि, "पे" = Hindi postposition, "बस" = Hindi just/stop,
+        //  "मी" = Marathi I, "पैन" = Hindi pan, "एंड" = and vs end, "वन" = Hindi forest)
+        PHRASE_MAP.put("की बोर्ड", "keyboard");
+        PHRASE_MAP.put("की वर्ड", "keyword");
+        PHRASE_MAP.put("की वैल्यू", "key value");
+        PHRASE_MAP.put("स्पेस की", "space key");
+        PHRASE_MAP.put("एंटर की", "enter key");
+        PHRASE_MAP.put("शिफ्ट की", "shift key");
+        PHRASE_MAP.put("लॉक की", "lock key");
+        PHRASE_MAP.put("शॉर्टकट की", "shortcut key");
+        PHRASE_MAP.put("प्राइवेट की", "private key");
+        PHRASE_MAP.put("पब्लिक की", "public key");
+        PHRASE_MAP.put("एपीआई की", "API key");
+        PHRASE_MAP.put("आंसर की", "answer key");
+        PHRASE_MAP.put("मैप की", "map key");
+        PHRASE_MAP.put("एक्सेस की", "access key");
+        PHRASE_MAP.put("लाइसेंस की", "license key");
+        PHRASE_MAP.put("एक्टिवेशन की", "activation key");
+        PHRASE_MAP.put("प्रोडक्ट की", "product key");
+
+        PHRASE_MAP.put("ऑटो पे", "AutoPay");
+        PHRASE_MAP.put("बिल पे", "bill pay");
+        PHRASE_MAP.put("ऑनलाइन पे", "online pay");
+        PHRASE_MAP.put("यूपीआई पे", "UPI pay");
+        PHRASE_MAP.put("पे करो", "pay करो");
+        PHRASE_MAP.put("पे कर", "pay कर");
+        PHRASE_MAP.put("पे करना", "pay करना");
+        PHRASE_MAP.put("पे किया", "pay किया");
+        PHRASE_MAP.put("पे करते", "pay करते");
+
+        PHRASE_MAP.put("बस स्टॉप", "bus stop");
+        PHRASE_MAP.put("बस स्टैंड", "bus stand");
+        PHRASE_MAP.put("बस टिकट", "bus ticket");
+        PHRASE_MAP.put("बस नंबर", "bus number");
+        PHRASE_MAP.put("बस ड्राइवर", "bus driver");
+        PHRASE_MAP.put("बस रूट", "bus route");
+        PHRASE_MAP.put("बस पास", "bus pass");
+        PHRASE_MAP.put("स्कूल बस", "school bus");
+        PHRASE_MAP.put("सिटी बस", "city bus");
+        PHRASE_MAP.put("मेट्रो बस", "metro bus");
+
+        PHRASE_MAP.put("पैन कार्ड", "PAN card");
+        PHRASE_MAP.put("पैन नंबर", "PAN number");
+        PHRASE_MAP.put("पैन वेरिफिकेशन", "PAN verification");
+
+        PHRASE_MAP.put("टेल मी", "tell me");
+        PHRASE_MAP.put("गिव मी", "give me");
+        PHRASE_MAP.put("कॉल मी", "call me");
+        PHRASE_MAP.put("सेंड मी", "send me");
+        PHRASE_MAP.put("विथ मी", "with me");
+        PHRASE_MAP.put("विद मी", "with me");
+        PHRASE_MAP.put("फॉर मी", "for me");
+        PHRASE_MAP.put("फ़ॉर मी", "for me");
+        PHRASE_MAP.put("लेट मी", "let me");
+        PHRASE_MAP.put("आस्क मी", "ask me");
+        PHRASE_MAP.put("हेल्प मी", "help me");
+        PHRASE_MAP.put("शो मी", "show me");
+        PHRASE_MAP.put("रिमाइंड मी", "remind me");
+        PHRASE_MAP.put("मी फोन", "Mi phone");
+        PHRASE_MAP.put("मी टीवी", "Mi TV");
+
+        PHRASE_MAP.put("द एंड", "the end");
+        PHRASE_MAP.put("बैक एंड", "back end");
+        PHRASE_MAP.put("फ्रंट एंड", "front end");
+        PHRASE_MAP.put("फ़्रंट एंड", "front end");
+        PHRASE_MAP.put("डेड एंड", "dead end");
+        PHRASE_MAP.put("एंड डेट", "end date");
+        PHRASE_MAP.put("एंड टाइम", "end time");
+        PHRASE_MAP.put("एंड पॉइंट", "end point");
+        PHRASE_MAP.put("हाई एंड", "high end");
+        PHRASE_MAP.put("लो एंड", "low end");
+
+        PHRASE_MAP.put("आई नो", "I know");
+        PHRASE_MAP.put("यू नो", "you know");
+        PHRASE_MAP.put("डोंट नो", "don't know");
+        PHRASE_MAP.put("नो प्रॉब्लम", "no problem");
+        PHRASE_MAP.put("नो इश्यू", "no issue");
+        PHRASE_MAP.put("नो डेटा", "no data");
+        PHRASE_MAP.put("नो डाटा", "no data");
+        PHRASE_MAP.put("नो इंटरनेट", "no internet");
+        PHRASE_MAP.put("नो नेटवर्क", "no network");
+
+        PHRASE_MAP.put("ऑफ कोर्स", "of course");
+        PHRASE_MAP.put("ऑफ़ कोर्स", "of course");
+        PHRASE_MAP.put("टर्न ऑफ", "turn off");
+        PHRASE_MAP.put("टर्न ऑफ़", "turn off");
+        PHRASE_MAP.put("स्विच ऑफ", "switch off");
+        PHRASE_MAP.put("स्विच ऑफ़", "switch off");
+        PHRASE_MAP.put("पावर ऑफ", "power off");
+        PHRASE_MAP.put("पावर ऑफ़", "power off");
+        PHRASE_MAP.put("स्क्रीन ऑफ", "screen off");
+        PHRASE_MAP.put("डेटा ऑफ", "data off");
+        PHRASE_MAP.put("डाटा ऑफ", "data off");
+        PHRASE_MAP.put("लॉग ऑफ", "log off");
+        PHRASE_MAP.put("टर्न ऑन", "turn on");
+        PHRASE_MAP.put("स्विच ऑन", "switch on");
+        PHRASE_MAP.put("पावर ऑन", "power on");
+
+        PHRASE_MAP.put("हाउ टू", "how to");
+        PHRASE_MAP.put("वांट टू", "want to");
+        PHRASE_MAP.put("नीड टू", "need to");
+        PHRASE_MAP.put("हैव टू", "have to");
+        PHRASE_MAP.put("गो टू", "go to");
+        PHRASE_MAP.put("गोइंग टू", "going to");
+        PHRASE_MAP.put("ट्राई टू", "try to");
+        PHRASE_MAP.put("एबल टू", "able to");
+        PHRASE_MAP.put("बैक टू", "back to");
+        PHRASE_MAP.put("टाइम टू", "time to");
+        PHRASE_MAP.put("रेडी टू", "ready to");
+        PHRASE_MAP.put("यूज्ड टू", "used to");
+        PHRASE_MAP.put("यूज़्ड टू", "used to");
+
+        PHRASE_MAP.put("वन क्लिक", "one click");
+        PHRASE_MAP.put("वन टैप", "one tap");
+        PHRASE_MAP.put("वन टाइम", "one time");
+        PHRASE_MAP.put("वन बाय वन", "one by one");
+        PHRASE_MAP.put("नंबर वन", "number one");
+        PHRASE_MAP.put("एनी वन", "anyone");
+        PHRASE_MAP.put("सम वन", "someone");
+        PHRASE_MAP.put("नो वन", "no one");
+        PHRASE_MAP.put("एवरी वन", "everyone");
+        PHRASE_MAP.put("मिक्स्ड स्क्रिप्ट", "mixed script");
+        PHRASE_MAP.put("मिक्सड स्क्रिप्ट", "mixed script");
+        PHRASE_MAP.put("गलत इनफार्मेशन", "गलत information");
+        PHRASE_MAP.put("विल टेल यू", "will tell you");
+        PHRASE_MAP.put("व्हाट विल हैप्पेन", "what will happen");
+        PHRASE_MAP.put("व्हाट विल हैपन", "what will happen");
 
         // Platforms, Brands, Accessibility & Apps
         addDeva("एंड्रॉयड", "Android");
@@ -357,7 +522,6 @@ public final class ScriptSeparatorEngine {
         addDeva("डिलीवरी", "delivery");
         addDeva("टिकट", "ticket");
         addDeva("ट्रेन", "train");
-        addDeva("बस", "bus");
         addDeva("फ्लाइट", "flight");
         addDeva("होटल", "hotel");
         addDeva("कार्ड", "card");
@@ -391,7 +555,6 @@ public final class ScriptSeparatorEngine {
         addDeva("ओल्ड", "old");
         addDeva("रेडी", "ready");
         addDeva("इंग्लिश", "English");
-        addDeva("हिंदी", "हिन्दी");
 
         // Expanded Everyday, Tech, Office, Study, Accessibility & Social Vocabulary
         addDeva("अकाउंट्स", "accounts");
@@ -492,7 +655,6 @@ public final class ScriptSeparatorEngine {
         addDeva("ड्राइवर", "driver");
         addDeva("डुप्लीकेट", "duplicate");
         addDeva("इनेबल", "enable");
-        addDeva("एंड", "end");
         addDeva("इंजन", "engine");
         addDeva("इंजीनियर", "engineer");
         addDeva("एंट्री", "entry");
@@ -537,7 +699,6 @@ public final class ScriptSeparatorEngine {
         addDeva("इंटरव्यू", "interview");
         addDeva("इनवाइट", "invite");
         addDeva("आइटम", "item");
-        addDeva("की", "key");
         addDeva("कीज़", "keys");
         addDeva("लास्ट", "last");
         addDeva("लेट", "late");
@@ -568,7 +729,6 @@ public final class ScriptSeparatorEngine {
         addDeva("पार्ट", "part");
         addDeva("पाउज़", "pause");
         addDeva("पॉज", "pause");
-        addDeva("पे", "pay");
         addDeva("परफॉर्मेंस", "performance");
         addDeva("परमिशनस", "permissions");
         addDeva("परमिशन्स", "permissions");
@@ -750,10 +910,8 @@ public final class ScriptSeparatorEngine {
         addDeva("प्रिंट", "print");
         addDeva("प्रिंटर", "printer");
         addDeva("फ़ोनपे", "PhonePe");
-        addDeva("पेटीएम", "Paytm");
         addDeva("डिजीलॉकर", "DigiLocker");
         addDeva("आधार", "Aadhaar");
-        addDeva("पैन", "PAN");
         addDeva("आईआरसीटीसी", "IRCTC");
         addDeva("यूपीएससी", "UPSC");
         addDeva("ओवरऑल", "overall");
@@ -783,11 +941,242 @@ public final class ScriptSeparatorEngine {
         addDeva("वीवो", "Vivo");
         addDeva("ओप्पो", "Oppo");
         addDeva("मोटोरोला", "Motorola");
-        addDeva("मी", "Mi");
         addDeva("जियो", "Jio");
         addDeva("एयरटेल", "Airtel");
         addDeva("वीआई", "Vi");
         addDeva("बीएसएनएल", "BSNL");
+
+        // Common English words frequently spoken in Hinglish (collision-free with Hindi/Marathi)
+        addDeva("डाटा", "data");
+        addDeva("हैकर", "hacker");
+        addDeva("हैकर्स", "hackers");
+        addDeva("हैक", "hack");
+        addDeva("हैकिंग", "hacking");
+        addDeva("मिक्स्ड", "mixed");
+        addDeva("मिक्सड", "mixed");
+        addDeva("मिक्स", "mix");
+        addDeva("लॉग", "log");
+        addDeva("लॉग्स", "logs");
+        addDeva("एनालाइज", "analyze");
+        addDeva("ऐनालाइज", "analyze");
+        addDeva("एनालाइज़", "analyze");
+        addDeva("ऐनालाइज़", "analyze");
+        addDeva("फाइंड", "find");
+        addDeva("फ़ाइंड", "find");
+        addDeva("फाइंडिंग", "finding");
+        addDeva("इन्वेस्टिगेट", "investigate");
+        addDeva("इंवेस्टिगेट", "investigate");
+        addDeva("इन्वेस्टिगेशन", "investigation");
+        addDeva("इंवेस्टिगेशन", "investigation");
+        addDeva("इनफार्मेशन", "information");
+        addDeva("रॉन्ग", "wrong");
+        addDeva("रोंग", "wrong");
+        addDeva("प्रॉपर", "proper");
+        addDeva("प्रोपर", "proper");
+        addDeva("विल", "will");
+        addDeva("टेल", "tell");
+        addDeva("यू", "you");
+        addDeva("योर", "your");
+        addDeva("व्हाट", "what");
+        addDeva("व्हेन", "when");
+        addDeva("व्हेयर", "where");
+        addDeva("व्हाई", "why");
+        addDeva("वाय", "why");
+        addDeva("हाउ", "how");
+        addDeva("विच", "which");
+        addDeva("हैप्पेन", "happen");
+        addDeva("हैपन", "happen");
+        addDeva("हैप्पन", "happen");
+        addDeva("हैपनिंग", "happening");
+        addDeva("हैपन्ड", "happened");
+        addDeva("हैपंड", "happened");
+        addDeva("कैन", "can");
+        addDeva("कुड", "could");
+        addDeva("वुड", "would");
+        addDeva("शुड", "should");
+        addDeva("माइट", "might");
+        addDeva("मस्ट", "must");
+        addDeva("इज", "is");
+        addDeva("इज़", "is");
+        addDeva("आर", "are");
+        addDeva("वॉज", "was");
+        addDeva("वाज", "was");
+        addDeva("वाज़", "was");
+        addDeva("इट", "it");
+        addDeva("इट्स", "it's");
+        addDeva("दिस", "this");
+        addDeva("दैट", "that");
+        addDeva("दीज", "these");
+        addDeva("दीज़", "these");
+        addDeva("दोज", "those");
+        addDeva("दोज़", "those");
+        addDeva("देयर", "there");
+        addDeva("हियर", "here");
+        addDeva("हिज", "his");
+        addDeva("हिज़", "his");
+        addDeva("विद", "with");
+        addDeva("विथ", "with");
+        addDeva("फॉर", "for");
+        addDeva("फ़ॉर", "for");
+        addDeva("फ्रॉम", "from");
+        addDeva("फ़्रॉम", "from");
+        addDeva("अबाउट", "about");
+        addDeva("अगेन", "again");
+        addDeva("बिटवीन", "between");
+        addDeva("आफ्टर", "after");
+        addDeva("आफ़्टर", "after");
+        addDeva("बिफोर", "before");
+        addDeva("बिफ़ोर", "before");
+        addDeva("थ्रू", "through");
+        addDeva("ड्यूरिंग", "during");
+        addDeva("विदाउट", "without");
+        addDeva("नीड", "need");
+        addDeva("वांट", "want");
+        addDeva("थिंक", "think");
+        addDeva("वेरी", "very");
+        addDeva("रियली", "really");
+        addDeva("जस्ट", "just");
+        addDeva("ऑल्सो", "also");
+        addDeva("इवन", "even");
+        addDeva("स्टिल", "still");
+        addDeva("नेवर", "never");
+        addDeva("एवर", "ever");
+        addDeva("बिकॉज", "because");
+        addDeva("बिकॉज़", "because");
+        addDeva("डोंट", "don't");
+        addDeva("डज़न्ट", "doesn't");
+        addDeva("डिडन्ट", "didn't");
+        addDeva("वोन्ट", "won't");
+        addDeva("कान्ट", "can't");
+        addDeva("इजन्ट", "isn't");
+        addDeva("हैव", "have");
+        addDeva("हैज", "has");
+        addDeva("हैज़", "has");
+        addDeva("हैड", "had");
+        addDeva("डू", "do");
+        addDeva("डज", "does");
+        addDeva("डज़", "does");
+        addDeva("डिड", "did");
+        addDeva("बट", "but");
+        addDeva("यस", "yes");
+        addDeva("वर्क", "work");
+        addDeva("वर्किंग", "working");
+        addDeva("वर्क्स", "works");
+        addDeva("वर्क्ड", "worked");
+        addDeva("राइट", "right");
+        addDeva("लेफ्ट", "left");
+        addDeva("शॉर्ट", "short");
+        addDeva("लॉन्ग", "long");
+        addDeva("स्लो", "slow");
+        addDeva("हाई", "high");
+        addDeva("क्लियर", "clear");
+        addDeva("डन", "done");
+        addDeva("मोर", "more");
+        addDeva("लेस", "less");
+        addDeva("ओनली", "only");
+        addDeva("एनी", "any");
+        addDeva("मनी", "money");
+        addDeva("टॉप", "top");
+        addDeva("बॉटम", "bottom");
+        addDeva("एवरेज", "average");
+        addDeva("बग", "bug");
+        addDeva("बग्स", "bugs");
+        addDeva("फिक्स्ड", "fixed");
+        addDeva("फ़िक्स्ड", "fixed");
+        addDeva("टेस्टिंग", "testing");
+        addDeva("डिबगिंग", "debugging");
+        addDeva("चेंज", "change");
+        addDeva("चेंजेस", "changes");
+        addDeva("चेंज्ड", "changed");
+        addDeva("क्लिक", "click");
+        addDeva("क्लिक्ड", "clicked");
+        addDeva("बिल्डिंग", "building");
+        addDeva("इंस्टॉल्ड", "installed");
+        addDeva("इंस्टॉलिंग", "installing");
+        addDeva("डाउनलोडेड", "downloaded");
+        addDeva("डाउनलोडिंग", "downloading");
+        addDeva("अपलोडेड", "uploaded");
+        addDeva("अपलोडिंग", "uploading");
+        addDeva("अपडेटेड", "updated");
+        addDeva("अपडेटिंग", "updating");
+        addDeva("सेंडिंग", "sending");
+        addDeva("कनेक्टेड", "connected");
+        addDeva("कनेक्टिंग", "connecting");
+        addDeva("डिस्कनेक्टेड", "disconnected");
+        addDeva("इनेबल्ड", "enabled");
+        addDeva("डिसेबल्ड", "disabled");
+        addDeva("सपोर्टेड", "supported");
+        addDeva("क्रिएटेड", "created");
+        addDeva("डिलीटेड", "deleted");
+        addDeva("सेव्ड", "saved");
+        addDeva("सिलेक्टेड", "selected");
+        addDeva("सेलेक्टेड", "selected");
+        addDeva("रिमूव्ड", "removed");
+        addDeva("रिस्पॉन्स", "response");
+        addDeva("रिट्राई", "retry");
+        addDeva("टाइमआउट", "timeout");
+        addDeva("यूज", "use");
+        addDeva("यूज़", "use");
+        addDeva("यूज्ड", "used");
+        addDeva("यूज़्ड", "used");
+        addDeva("यूजिंग", "using");
+        addDeva("यूज़िंग", "using");
+        addDeva("शो", "show");
+        addDeva("गॉट", "got");
+        addDeva("मेक", "make");
+        addDeva("मेकिंग", "making");
+        addDeva("टेक", "take");
+        addDeva("टेकिंग", "taking");
+        addDeva("गिव", "give");
+        addDeva("गिविंग", "giving");
+        addDeva("लुक", "look");
+        addDeva("लुकिंग", "looking");
+        addDeva("कमिंग", "coming");
+        addDeva("गोइंग", "going");
+        addDeva("रनिंग", "running");
+        addDeva("लर्निंग", "learning");
+        addDeva("रीडिंग", "reading");
+        addDeva("राइटिंग", "writing");
+        addDeva("लिसनिंग", "listening");
+        addDeva("वॉचिंग", "watching");
+        addDeva("प्लेइंग", "playing");
+        addDeva("क्रिएटिंग", "creating");
+        addDeva("प्रोवाइड", "provide");
+        addDeva("कॉलिंग", "calling");
+        addDeva("पर्सनल", "personal");
+        addDeva("प्रोफेशनल", "professional");
+        addDeva("बिजनेस", "business");
+        addDeva("बिज़नेस", "business");
+        addDeva("कम्पनी", "company");
+        addDeva("कंपनी", "company");
+        addDeva("कमेंट्स", "comments");
+        addDeva("कस्टमाइज", "customize");
+        addDeva("कस्टमाइज़", "customize");
+        addDeva("सिंक", "sync");
+        addDeva("लॉजिक", "logic");
+        addDeva("स्ट्रिंग", "string");
+        addDeva("कंपोनेंट", "component");
+        addDeva("कॉन्फ़िग", "config");
+        addDeva("कॉन्फिग", "config");
+        addDeva("कॉन्फ़िगर", "configure");
+        addDeva("कॉन्फ़िगरेशन", "configuration");
+        addDeva("रिलीज़", "release");
+        addDeva("रिलीज", "release");
+        addDeva("फ्रेंड", "friend");
+        addDeva("फ़्रेंड", "friend");
+        addDeva("फ्रेंड्स", "friends");
+        addDeva("फ़्रेंड्स", "friends");
+        addDeva("फैमिली", "family");
+        addDeva("फ़ैमिली", "family");
+        addDeva("टीचर", "teacher");
+        addDeva("स्टूडेंट", "student");
+        addDeva("स्टूडेंट्स", "students");
+        addDeva("ब्रेकफास्ट", "breakfast");
+        addDeva("लंच", "lunch");
+        addDeva("डिनर", "dinner");
+        addDeva("फूड", "food");
+        addDeva("प्राइस", "price");
+        addDeva("रिचार्ज", "recharge");
     }
 
     private static void addDeva(String deva, String english) {
@@ -846,33 +1235,41 @@ public final class ScriptSeparatorEngine {
             boolean pureEnglishMode) {
         String text = input;
 
-        // 1. Apply custom user dictionary phrases/words first (highest priority)
+        // 1. Apply custom user dictionary multi-word phrases first (highest priority, longest-first, boundary-safe)
         if (customDictionary != null && !customDictionary.isEmpty()) {
+            List<Map.Entry<String, String>> customPhrases = new ArrayList<>();
             for (Map.Entry<String, String> entry : customDictionary.entrySet()) {
                 String k = entry.getKey();
                 String v = entry.getValue();
-                if (k != null && !k.isEmpty() && v != null && !v.isEmpty()) {
-                    if (k.contains(" ")) {
-                        text = text.replace(k, v);
-                    }
+                if (k != null && !k.isEmpty() && v != null && !v.isEmpty() && k.contains(" ")) {
+                    customPhrases.add(entry);
                 }
+            }
+            customPhrases.sort((a, b) -> Integer.compare(b.getKey().length(), a.getKey().length()));
+            for (Map.Entry<String, String> entry : customPhrases) {
+                text = replacePhraseWithBoundary(text, entry.getKey(), entry.getValue());
             }
         }
 
-        // 2. Apply built-in multi-word phrases
-        for (Map.Entry<String, String> entry : PHRASE_MAP.entrySet()) {
+        // 2. Apply built-in multi-word phrases (longest-first, boundary-safe so Indic words aren't corrupted)
+        List<Map.Entry<String, String>> builtInPhrases = new ArrayList<>(PHRASE_MAP.entrySet());
+        builtInPhrases.sort((a, b) -> Integer.compare(b.getKey().length(), a.getKey().length()));
+        for (Map.Entry<String, String> entry : builtInPhrases) {
             if (text.contains(entry.getKey())) {
-                text = text.replace(entry.getKey(), entry.getValue());
+                text = replacePhraseWithBoundary(text, entry.getKey(), entry.getValue());
             }
         }
 
         // 3. Tokenize by whitespace and preserve leading/trailing punctuation
         String[] tokens = text.split("\\s+");
-        StringBuilder sb = new StringBuilder();
+        String[] leadingArr = new String[tokens.length];
+        String[] trailingArr = new String[tokens.length];
+        String[] origCoreArr = new String[tokens.length];
+        String[] resolvedArr = new String[tokens.length];
+
+        // Pass 1: Resolve unambiguous single-word mappings (custom dictionary + built-in dictionary)
         for (int i = 0; i < tokens.length; i++) {
             String token = tokens[i];
-            if (i > 0) sb.append(' ');
-
             String leading = "";
             String trailing = "";
             int start = 0;
@@ -886,8 +1283,11 @@ public final class ScriptSeparatorEngine {
                 end--;
             }
             String core = token.substring(start, end);
+            leadingArr[i] = leading;
+            trailingArr[i] = trailing;
+            origCoreArr[i] = core;
             if (core.isEmpty()) {
-                sb.append(token);
+                resolvedArr[i] = "";
                 continue;
             }
 
@@ -907,14 +1307,104 @@ public final class ScriptSeparatorEngine {
                 }
             }
 
-            // Avoid turning "हिंदी" into Latin inside MIXED mode unless user added it
-            if (!pureEnglishMode && "हिंदी".equals(core) && (customDictionary == null || !customDictionary.containsKey(core))) {
-                replacement = "हिन्दी";
+            resolvedArr[i] = replacement != null ? replacement : core;
+        }
+
+        // Pass 2: Context-aware disambiguation for common Hindi/English homophones
+        for (int i = 0; i < tokens.length; i++) {
+            String orig = origCoreArr[i];
+            if (orig.isEmpty()) continue;
+            if (customDictionary != null && customDictionary.containsKey(orig)) continue;
+
+            String prev = (i > 0) ? resolvedArr[i - 1].toLowerCase(Locale.ROOT) : "";
+            String prevOrig = (i > 0) ? origCoreArr[i - 1] : "";
+            String next = (i + 1 < tokens.length) ? resolvedArr[i + 1].toLowerCase(Locale.ROOT) : "";
+
+            // "एंड" / "ऐंड": overwhelmingly "and" in Hinglish; "end" only in clear end-contexts
+            if ("एंड".equals(orig) || "ऐंड".equals(orig)) {
+                boolean prevEndCtx = END_PREV_CONTEXT.contains(prev) || END_PREV_CONTEXT.contains(prevOrig);
+                boolean nextEndCtx = END_NEXT_CONTEXT.contains(next);
+                boolean hindiPossessiveEnd = ("के".equals(prevOrig) || "का".equals(prevOrig) || "की".equals(prevOrig))
+                        && nextEndCtx;
+                if (prevEndCtx || hindiPossessiveEnd
+                        || "करो".equals(next) || "करना".equals(next) || "किया".equals(next)
+                        || "हो".equals(next) || "होता".equals(next) || "होती".equals(next)
+                        || "होगा".equals(next) || "गया".equals(next) || "गई".equals(next)
+                        || "डेट".equals(next) || "date".equals(next)
+                        || "टाइम".equals(next) || "time".equals(next)
+                        || "पॉइंट".equals(next) || "point".equals(next)) {
+                    resolvedArr[i] = "end";
+                } else {
+                    resolvedArr[i] = "and";
+                }
+                continue;
             }
 
-            sb.append(leading).append(replacement != null ? replacement : core).append(trailing);
+            // "आई" (Hindi "came" / Marathi "mother" vs English "I")
+            if ("आई".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
+                resolvedArr[i] = "I";
+                continue;
+            }
+            // "दे" (Hindi "give" vs English "they")
+            if ("दे".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
+                resolvedArr[i] = "they";
+                continue;
+            }
+            // "वी" (English "we" before English aux/verb)
+            if ("वी".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
+                resolvedArr[i] = "we";
+                continue;
+            }
+            // "शी" (English "she" before English aux/verb)
+            if ("शी".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
+                resolvedArr[i] = "she";
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < tokens.length; i++) {
+            if (i > 0) sb.append(' ');
+            if (origCoreArr[i].isEmpty()) {
+                sb.append(tokens[i]);
+            } else {
+                sb.append(leadingArr[i]).append(resolvedArr[i]).append(trailingArr[i]);
+            }
         }
         return sb.toString();
+    }
+
+    private static String replacePhraseWithBoundary(String text, String phrase, String replacement) {
+        if (text == null || phrase == null || phrase.isEmpty()) return text;
+        StringBuilder out = null;
+        int from = 0;
+        int pLen = phrase.length();
+        while (true) {
+            int idx = text.indexOf(phrase, from);
+            if (idx < 0) break;
+            boolean startOk = (idx == 0) || !isWordChar(text.charAt(idx - 1));
+            int afterIdx = idx + pLen;
+            boolean endOk = (afterIdx >= text.length()) || !isWordChar(text.charAt(afterIdx));
+            if (startOk && endOk) {
+                if (out == null) out = new StringBuilder(text.length());
+                out.append(text, from, idx).append(replacement);
+                from = afterIdx;
+            } else {
+                if (out == null) out = new StringBuilder(text.length());
+                out.append(text, from, idx + 1);
+                from = idx + 1;
+            }
+        }
+        if (out == null) return text;
+        out.append(text, from, text.length());
+        return out.toString();
+    }
+
+    private static boolean isWordChar(char c) {
+        if (Character.isLetterOrDigit(c)) return true;
+        int type = Character.getType(c);
+        return type == Character.NON_SPACING_MARK
+                || type == Character.COMBINING_SPACING_MARK
+                || type == Character.ENCLOSING_MARK;
     }
 
     private static String stripNukta(String s) {

@@ -80,6 +80,11 @@ public final class VoiceTypingController {
         boolean didReady = false;
         boolean didBeginSpeech = false;
         boolean didEndSpeech = false;
+        int dupEndSpeechCount = 0;
+        int langDetectCount = 0;
+        int langDetectChangeCount = 0;
+        String lastDetectedLang = "";
+        int lastDetectedConfLevel = -999;
         int partialCount = 0;
         int partialEmptyCount = 0;
         int partialRewriteCount = 0;
@@ -118,13 +123,22 @@ public final class VoiceTypingController {
                         "rms(n=%d,nz=%d,min=%.1f,max=%.1f,avg=%.1f)",
                         rmsCount, rmsNonZeroCount, rmsMin, rmsMax, avg);
             }
+            String extra = "";
+            if (dupEndSpeechCount > 0) {
+                extra += " dupEos=" + dupEndSpeechCount;
+            }
+            if (langDetectCount > 0) {
+                extra += " ld=" + langDetectCount + "(chg=" + langDetectChangeCount
+                        + ",last=" + lastDetectedLang + "@" + lastDetectedConfLevel + ")";
+            }
             return "dur=" + elapsedMs() + "ms"
                     + " ready=" + didReady
                     + " beg=" + didBeginSpeech
                     + " end=" + didEndSpeech
                     + " p=" + partialCount
                     + "(empty=" + partialEmptyCount + ",rw=" + partialRewriteCount + ") "
-                    + rmsStr;
+                    + rmsStr
+                    + extra;
         }
     }
 
@@ -142,6 +156,7 @@ public final class VoiceTypingController {
     private boolean preferOffline = false;
     private boolean enableAutoFormatting = true;
     private boolean enableAutoLangSwitch = false;
+    private boolean configuredOnce = false;
     private String activeLocale = "hi-IN";
     private int silenceTimeoutMs = 3500;
 
@@ -269,7 +284,16 @@ public final class VoiceTypingController {
         this.enableAutoLangSwitch = autoLangSwitch;
         this.silenceTimeoutMs = Math.max(1800, Math.min(6000, silenceTimeoutMs));
 
-        if (engineChanged) {
+        boolean isInitial = !this.configuredOnce;
+        this.configuredOnce = true;
+
+        if (isInitial) {
+            this.preferredEngineFlat = cleanEngine;
+            this.activeEngineFlat = cleanEngine;
+            resetFallbackState();
+            VaaniLogger.voice("CONFIG_INIT", "locale=" + cleanLocale
+                    + " engine=" + (cleanEngine.isEmpty() ? "<default>" : cleanEngine));
+        } else if (engineChanged) {
             this.preferredEngineFlat = cleanEngine;
             this.activeEngineFlat = cleanEngine;
             resetFallbackState();
@@ -280,7 +304,7 @@ public final class VoiceTypingController {
             VaaniLogger.voice("CONFIG", "locale changed -> " + cleanLocale);
         }
 
-        if (userWantsListening && (localeChanged || engineChanged)) {
+        if (!isInitial && userWantsListening && (localeChanged || engineChanged)) {
             rescuePartialIfAny("config-change");
             mainHandler.removeCallbacks(restartRunnable);
             destroyRecognizerOnly("config-restart");
@@ -320,6 +344,7 @@ public final class VoiceTypingController {
             return false;
         }
 
+        resetFallbackState();
         refreshAlternateEngines();
         boolean sysAvail = SpeechRecognizer.isRecognitionAvailable(context);
         boolean onDevAvail = isOnDeviceAvailable(context);
@@ -334,7 +359,6 @@ public final class VoiceTypingController {
         }
 
         userWantsListening = true;
-        resetFallbackState();
         mainHandler.removeCallbacks(restartRunnable);
         destroyRecognizerOnly("user-start");
         VaaniLogger.voice("USER_START", "inst=" + instanceTag
@@ -735,6 +759,11 @@ public final class VoiceTypingController {
         @Override
         public void onEndOfSpeech() {
             if (isStale("onEndOfSpeech")) return;
+            if (activeStats.didEndSpeech
+                    || (state != VoiceState.READY && state != VoiceState.SPEAKING && state != VoiceState.STARTING)) {
+                activeStats.dupEndSpeechCount++;
+                return;
+            }
             listener.onRmsChanged(0f);
             activeStats.didEndSpeech = true;
             VaaniLogger.voice("SPEECH_END", attemptId + " partialLen=" + lastSessionPartial.length()
@@ -748,16 +777,34 @@ public final class VoiceTypingController {
         @Override
         public void onLanguageDetection(Bundle results) {
             if (isStale("onLanguageDetection")) return;
+            if (!userWantsListening
+                    || (state != VoiceState.STARTING && state != VoiceState.READY && state != VoiceState.SPEAKING)) {
+                return;
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && results != null) {
                 String detected = results.getString(SpeechRecognizer.DETECTED_LANGUAGE);
                 int confLevel = results.getInt(SpeechRecognizer.LANGUAGE_DETECTION_CONFIDENCE_LEVEL, -1);
                 ArrayList<String> topAlts = results.getStringArrayList(SpeechRecognizer.TOP_LOCALE_ALTERNATIVES);
-                VaaniLogger.voice("LANG_DETECT", attemptId
-                        + " detected=" + detected
-                        + " confLevel=" + confLevel
-                        + " alts=" + (topAlts != null ? topAlts.toString() : "null"));
-                if (detected != null && !detected.isEmpty()) {
-                    listener.onLanguageDetected(detected);
+                String safeDetected = detected != null ? detected : "";
+                boolean langChanged = !safeDetected.isEmpty() && !safeDetected.equals(activeStats.lastDetectedLang);
+                boolean confChanged = confLevel != activeStats.lastDetectedConfLevel;
+
+                activeStats.langDetectCount++;
+                if (langChanged || confChanged) {
+                    activeStats.langDetectChangeCount++;
+                    // Cap raw change logs per session to prevent ring-buffer eviction on oscillating engines
+                    if (activeStats.langDetectChangeCount <= 12) {
+                        VaaniLogger.voice("LANG_DETECT", attemptId
+                                + " #" + activeStats.langDetectCount
+                                + " detected=" + safeDetected
+                                + " confLevel=" + confLevel
+                                + " alts=" + (topAlts != null ? topAlts.toString() : "null"));
+                    }
+                    activeStats.lastDetectedConfLevel = confLevel;
+                    if (langChanged) {
+                        activeStats.lastDetectedLang = safeDetected;
+                        listener.onLanguageDetected(safeDetected);
+                    }
                 }
             }
         }

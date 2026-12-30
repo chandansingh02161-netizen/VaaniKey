@@ -26,6 +26,7 @@ public final class CoreEngineTests {
         testVersionUtils();
         testDictationSessionBuffer();
         testDiagnosticLogBuffer();
+        testHinglishHomophoneAndLogRegression();
 
         System.out.println("=================================");
         System.out.println("Tests passed: " + passed + ", failed: " + failed);
@@ -355,6 +356,85 @@ public final class CoreEngineTests {
         assertTrue("Report has entry", report.contains("[IME/EVT] [main] msg-59"));
         assertTrue("Oldest IME entry precedes newest IME entry",
                 report.indexOf("msg-10") < report.indexOf("msg-59"));
+    }
+
+    private static void testHinglishHomophoneAndLogRegression() {
+        Map<String, String> empty = new HashMap<>();
+
+        // Exact utterances from user's diagnostic log (vaanikey-log-20261230-104654.txt)
+        VoiceCommandProcessor.Result s1 = VoiceCommandProcessor.processUtterance(
+                "चलो अब देखते हैं इसमें किस तरह से लिखा जाता है और आई विल टेल की क्या होता है",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, empty);
+        assertEquals("Log #50/#51: I will tell + Hindi की preserved",
+                "चलो अब देखते हैं इसमें किस तरह से लिखा जाता है और I will tell की क्या होता है।",
+                s1.text);
+
+        VoiceCommandProcessor.Result s3 = VoiceCommandProcessor.processUtterance(
+                "वैसे हैकर सब का डाटा चुराते हैं लेकिन",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, empty);
+        assertEquals("Log #77/#78: hacker and data converted",
+                "वैसे hacker सब का data चुराते हैं लेकिन",
+                s3.text);
+
+        VoiceCommandProcessor.Result s5 = VoiceCommandProcessor.processUtterance(
+                "गूगल विल टेल यू की तुम्हें कब आना है",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, empty);
+        assertEquals("Log #101/#102: Google will tell you + Hindi की preserved",
+                "Google will tell you की तुम्हें कब आना है?",
+                s5.text);
+
+        VoiceCommandProcessor.Result c1 = VoiceCommandProcessor.processUtterance(
+                "चलिए, क्या इसमें सही तरीके से टाइपिंग होती है एंड व्हाट विल हैप्पेन अगर मैं हिंदी",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, empty);
+        assertEquals("Log #306/#307: and what will happen + हिंदी preserved",
+                "चलिए, क्या इसमें सही तरीके से typing होती है and what will happen अगर मैं हिंदी?",
+                c1.text);
+
+        // User's own Hinglish message vocabulary & postposition safety
+        String userStyle = ScriptSeparatorEngine.process(
+                "वॉइस टाइपिंग खास करके मिक्स्ड स्क्रिप्ट में सही नहीं है लॉग एनालाइज करो प्रॉब्लम फाइंड करो इन्वेस्टिगेशन करवाओ रॉन्ग इनफार्मेशन मत दो प्रॉपर तरीके से इस पे काम करवाओ",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true);
+        assertEquals("User Hinglish style + पे not converted to pay",
+                "voice typing खास करके mixed script में सही नहीं है log analyze करो problem find करो investigation करवाओ wrong information मत दो proper तरीके से इस पे काम करवाओ",
+                userStyle);
+
+        // Hindi & Marathi homophone safety guards
+        assertEquals("Hindi possessive की preserved", "भारत की राजधानी",
+                ScriptSeparatorEngine.process("भारत की राजधानी", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Hindi verb आई preserved", "वो घर आई",
+                ScriptSeparatorEngine.process("वो घर आई", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Hindi verb दे preserved", "मुझे दे दो",
+                ScriptSeparatorEngine.process("मुझे दे दो", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Hindi बस (just/stop) preserved", "मैं बस आ रहा हूँ",
+                ScriptSeparatorEngine.process("मैं बस आ रहा हूँ", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Marathi मी (I) preserved", "मी घरी जातो",
+                ScriptSeparatorEngine.process("मी घरी जातो", "mr", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Hindi पैन standalone preserved", "पैन गर्म है",
+                ScriptSeparatorEngine.process("पैन गर्म है", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+
+        // Context-aware positive cases (end/key/pay/bus/me/PAN/they/we)
+        assertEquals("एंड in 'के एंड में' -> end", "video के end में बताऊंगा",
+                ScriptSeparatorEngine.process("वीडियो के एंड में बताऊंगा", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("बैक एंड -> back end", "back end developer",
+                ScriptSeparatorEngine.process("बैक एंड डेवलपर", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("एपीआई की -> API key", "मेरी API key खो गई",
+                ScriptSeparatorEngine.process("मेरी एपीआई की खो गई", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("बस स्टॉप -> bus stop", "bus stop पर मिलो",
+                ScriptSeparatorEngine.process("बस स्टॉप पर मिलो", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("बिल पे -> bill pay", "bill pay करो",
+                ScriptSeparatorEngine.process("बिल पे करो", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("टेल मी -> tell me", "tell me नाम क्या है",
+                ScriptSeparatorEngine.process("टेल मी नाम क्या है", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("पैन कार्ड -> PAN card", "PAN card number दो",
+                ScriptSeparatorEngine.process("पैन कार्ड नंबर दो", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("दे आर -> they are", "they are working",
+                ScriptSeparatorEngine.process("दे आर वर्किंग", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("वी कैन -> we can", "we can fix this",
+                ScriptSeparatorEngine.process("वी कैन फिक्स दिस", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+
+        // Boundary-safe phrase check (must NOT corrupt substrings inside larger Devanagari words)
+        assertEquals("Boundary-safe phrase replacement", "भाजी मेल आई है",
+                ScriptSeparatorEngine.process("भाजी मेल आई है", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
     }
 
     private static void checkCmd(
