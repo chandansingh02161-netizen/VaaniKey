@@ -27,6 +27,7 @@ public final class CoreEngineTests {
         testDictationSessionBuffer();
         testDiagnosticLogBuffer();
         testHinglishHomophoneAndLogRegression();
+        testMultiScriptMixedVoiceSeparation();
 
         System.out.println("=================================");
         System.out.println("Tests passed: " + passed + ", failed: " + failed);
@@ -38,15 +39,32 @@ public final class CoreEngineTests {
 
     private static void testLanguageProfiles() {
         List<LanguageProfile> all = LanguageProfile.getAll();
-        assertEquals("Should support 11 languages", 11, all.size());
+        assertEquals("Should support 57 languages", 57, all.size());
         for (LanguageProfile lp : all) {
             assertTrue("Non-empty normalRows for " + lp.id, lp.normalRows.length >= 3);
             assertTrue("Non-empty shiftedRows for " + lp.id, lp.shiftedRows.length >= 3);
             assertTrue("Valid locale for " + lp.id, lp.voiceLocale.contains("-"));
+            assertTrue("Has available layouts for " + lp.id, lp.availableLayouts.length >= 1);
+            assertTrue("Layout rows valid for " + lp.id, lp.getRowsForLayout(lp.availableLayouts[0], false).length >= 3);
         }
+        // Verify all 22 Scheduled Languages of India + Hinglish exist
+        String[] scheduledIndia = {"as", "bn", "brx", "doi", "gu", "hi", "kn", "ks", "kok", "mai",
+                "ml", "mni", "mr", "ne", "or", "pa", "sa", "sat", "sd", "ta", "te", "ur"};
+        for (String id : scheduledIndia) {
+            assertTrue("Indian scheduled language present: " + id, LanguageProfile.containsId(id));
+        }
+        assertTrue("Hinglish present", LanguageProfile.containsId("hi-en"));
         assertTrue("Urdu must be RTL", LanguageProfile.getById("ur").isRtl);
+        assertTrue("Arabic must be RTL", LanguageProfile.getById("ar").isRtl);
+        assertTrue("Hebrew must be RTL", LanguageProfile.getById("he").isRtl);
         assertTrue("Hindi must be Indic", LanguageProfile.getById("hi").isIndic);
         assertTrue("English must not be Indic", !LanguageProfile.getById("en").isIndic);
+        assertEquals("French default layout is AZERTY", "a",
+                LanguageProfile.getById("fr").getRowsForLayout("azerty", false)[0][0]);
+        assertEquals("German QWERTZ has z in top row", "z",
+                LanguageProfile.getById("de").getRowsForLayout("qwertz", false)[0][5]);
+        assertTrue("Search finds Tamil", !LanguageProfile.search("tamil").isEmpty());
+        assertTrue("Search finds Arabic by script", !LanguageProfile.search("arabic").isEmpty());
     }
 
     private static void testMixedScriptSeparation() {
@@ -435,6 +453,50 @@ public final class CoreEngineTests {
         // Boundary-safe phrase check (must NOT corrupt substrings inside larger Devanagari words)
         assertEquals("Boundary-safe phrase replacement", "भाजी मेल आई है",
                 ScriptSeparatorEngine.process("भाजी मेल आई है", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+    }
+
+    private static void testMultiScriptMixedVoiceSeparation() {
+        Map<String, String> empty = new HashMap<>();
+
+        assertEquals("Bengali mixed script",
+                "আমার phone এ WhatsApp update করো",
+                ScriptSeparatorEngine.process("আমার ফোন এ হোয়াটসঅ্যাপ আপডেট করো",
+                        "bn", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Tamil mixed script",
+                "என் phone இல் WhatsApp message வந்தது",
+                ScriptSeparatorEngine.process("என் போன் இல் வாட்ஸ்அப் மெசேஜ் வந்தது",
+                        "ta", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Telugu mixed script",
+                "నా phone లో data update చెయ్",
+                ScriptSeparatorEngine.process("నా ఫోన్ లో డేటా అప్‌డేట్ చెయ్",
+                        "te", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Gujarati mixed script",
+                "મારા phone માં WhatsApp message આવ્યો",
+                ScriptSeparatorEngine.process("મારા ફોન માં વોટ્સએપ મેસેજ આવ્યો",
+                        "gu", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Punjabi mixed script",
+                "ਮੇਰੇ phone ਵਿੱਚ data update ਕਰੋ",
+                ScriptSeparatorEngine.process("ਮੇਰੇ ਫੋਨ ਵਿੱਚ ਡੇਟਾ ਅੱਪਡੇਟ ਕਰੋ",
+                        "pa", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Kannada mixed script",
+                "ನನ್ನ phone ನಲ್ಲಿ WhatsApp update ಮಾಡಿ",
+                ScriptSeparatorEngine.process("ನನ್ನ ಫೋನ್ ನಲ್ಲಿ ವಾಟ್ಸಾಪ್ ಅಪ್‌ಡೇಟ್ ಮಾಡಿ",
+                        "kn", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Malayalam mixed script",
+                "എന്റെ phone ൽ WhatsApp message വന്നു",
+                ScriptSeparatorEngine.process("എന്റെ ഫോൺ ൽ വാട്സ്ആപ്പ് മെസ്സേജ് വന്നു",
+                        "ml", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Odia mixed script",
+                "ମୋ phone ରେ data update କର",
+                ScriptSeparatorEngine.process("ମୋ ଫୋନ୍ ରେ ଡାଟା ଅପଡେଟ୍ କର",
+                        "or", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Urdu mixed script (multi-word phrases)",
+                "میرے phone پر WhatsApp keyboard update کریں",
+                ScriptSeparatorEngine.process("میرے فون پر واٹس ایپ کی بورڈ اپ ڈیٹ کریں",
+                        "ur", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertTrue("Total built-in multi-script dictionary > 1300 entries",
+                ScriptSeparatorEngine.getTotalBuiltInDictionarySize() >= 1300);
+        assertEquals("10 scripts supported", 10, MultiScriptDictionaries.getSupportedScriptCount());
     }
 
     private static void checkCmd(

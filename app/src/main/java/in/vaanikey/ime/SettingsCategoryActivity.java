@@ -43,6 +43,7 @@ public class SettingsCategoryActivity extends Activity {
     public static final String CAT_LANGUAGES = "languages";
     public static final String CAT_PREFERENCES = "preferences";
     public static final String CAT_THEME = "theme";
+    public static final String CAT_TEXT_CORRECTION = "text_correction";
     public static final String CAT_VOICE = "voice";
     public static final String CAT_ACCESSIBILITY = "accessibility";
     public static final String CAT_TEST_PAD = "test_pad";
@@ -128,15 +129,19 @@ public class SettingsCategoryActivity extends Activity {
         switch (category) {
             case CAT_LANGUAGES:
                 title = "Languages";
-                subtitle = "Active keyboard, script mode & 11 layouts";
+                subtitle = LanguageProfile.getAll().size() + " keyboards available";
                 break;
             case CAT_THEME:
                 title = "Theme";
-                subtitle = "Keyboard contrast & color style";
+                subtitle = "Material You, contrast & key borders";
+                break;
+            case CAT_TEXT_CORRECTION:
+                title = "Text correction";
+                subtitle = "Punctuation, capitalization & smart cleanup";
                 break;
             case CAT_VOICE:
                 title = "Voice typing";
-                subtitle = "Accuracy, punctuation, commands & engine";
+                subtitle = "Multi-script dictation, commands & engine";
                 break;
             case CAT_ACCESSIBILITY:
                 title = "Accessibility & TalkBack";
@@ -152,17 +157,18 @@ public class SettingsCategoryActivity extends Activity {
                 break;
             default:
                 title = "Preferences";
-                subtitle = "Layout, key size & feedback";
+                subtitle = "Layout, key size, sound & vibration";
                 break;
         }
 
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setBackgroundColor(SettingsUi.BG_PAGE);
+        shell.setBackgroundColor(t.pageBg);
         shell.addView(SettingsUi.buildTopBar(this, title, subtitle), SettingsUi.matchWrap());
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(SettingsUi.BG_PAGE);
+        scroll.setBackgroundColor(t.pageBg);
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -174,6 +180,9 @@ public class SettingsCategoryActivity extends Activity {
                 break;
             case CAT_THEME:
                 populateTheme(body);
+                break;
+            case CAT_TEXT_CORRECTION:
+                populateTextCorrection(body);
                 break;
             case CAT_VOICE:
                 populateVoice(body);
@@ -285,20 +294,26 @@ public class SettingsCategoryActivity extends Activity {
     }
 
     private void populatePreferences(LinearLayout body) {
-        body.addView(SettingsUi.groupHeader(this, "Layout"));
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
+        body.addView(SettingsUi.groupHeader(this, "Keys & layout"));
         LinearLayout layoutCard = SettingsUi.groupCard(this);
         layoutCard.addView(SettingsUi.switchRow(this,
                 "Number row (1–0)",
                 "Always display digits above letters",
                 prefs.isShowNumberRow(), prefs::setShowNumberRow));
-        layoutCard.addView(SettingsUi.divider(this));
+        layoutCard.addView(SettingsUi.fullDivider(this));
+        layoutCard.addView(SettingsUi.switchRow(this,
+                "Key borders",
+                "Show outlines around keys (turn off for borderless Gboard style)",
+                prefs.isShowKeyBorders(), prefs::setShowKeyBorders));
+        layoutCard.addView(SettingsUi.fullDivider(this));
 
         TextView heightLabel = new TextView(this);
         heightLabel.setText("Keyboard height (touch target size)");
         heightLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        heightLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        heightLabel.setTextColor(SettingsUi.TEXT_PRIMARY);
-        heightLabel.setPadding(SettingsUi.dp(this, 16), SettingsUi.dp(this, 12), SettingsUi.dp(this, 16), SettingsUi.dp(this, 4));
+        heightLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        heightLabel.setTextColor(t.textPrimary);
+        heightLabel.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 12), SettingsUi.dp(this, 18), SettingsUi.dp(this, 4));
         layoutCard.addView(heightLabel);
 
         RadioGroup heightGroup = new RadioGroup(this);
@@ -320,10 +335,45 @@ public class SettingsCategoryActivity extends Activity {
         body.addView(SettingsUi.groupHeader(this, "Key press"));
         LinearLayout pressCard = SettingsUi.groupCard(this);
         pressCard.addView(SettingsUi.switchRow(this,
+                "Sound on keypress",
+                "Play subtle system click sound when tapping keys",
+                prefs.isSoundOnKeypress(), prefs::setSoundOnKeypress));
+        pressCard.addView(SettingsUi.fullDivider(this));
+        pressCard.addView(SettingsUi.switchRow(this,
                 "Haptic feedback on keypress",
                 "Short vibration on keys and voice start/stop",
                 prefs.isHapticEnabled(), prefs::setHapticEnabled));
-        pressCard.addView(SettingsUi.divider(this));
+        pressCard.addView(SettingsUi.fullDivider(this));
+
+        TextView vibLabel = new TextView(this);
+        vibLabel.setText("Vibration strength");
+        vibLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        vibLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        vibLabel.setTextColor(t.textPrimary);
+        vibLabel.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 12), SettingsUi.dp(this, 18), SettingsUi.dp(this, 4));
+        pressCard.addView(vibLabel);
+
+        RadioGroup vibGroup = new RadioGroup(this);
+        vibGroup.setPadding(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), SettingsUi.dp(this, 8));
+        int[] vibMs = {8, 18, 32};
+        String[] vibLabels = {"Light (8ms)", "Default (18ms)", "Strong (32ms)"};
+        int curVib = prefs.getHapticStrengthMs();
+        boolean vibMatched = false;
+        for (int i = 0; i < vibMs.length; i++) {
+            RadioButton rb = SettingsUi.radioRow(this, vibLabels[i], String.valueOf(vibMs[i]));
+            if (curVib == vibMs[i]) {
+                rb.setChecked(true);
+                vibMatched = true;
+            }
+            vibGroup.addView(rb);
+        }
+        if (!vibMatched) ((RadioButton) vibGroup.getChildAt(1)).setChecked(true);
+        vibGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null) prefs.setHapticStrengthMs(Integer.parseInt(b.getTag().toString()));
+        });
+        pressCard.addView(vibGroup);
+        pressCard.addView(SettingsUi.fullDivider(this));
         pressCard.addView(SettingsUi.switchRow(this,
                 "Audio cue tones for mic",
                 "Subtle beep when voice listening starts, commits, or stops",
@@ -336,9 +386,12 @@ public class SettingsCategoryActivity extends Activity {
         LinearLayout card = SettingsUi.contentCard(this);
 
         RadioGroup group = new RadioGroup(this);
-        RadioButton tLight = SettingsUi.radioRow(this, "Light — High clarity daytime theme", "LIGHT");
+        RadioButton tDyn = SettingsUi.radioRow(this,
+                "Material You (System Dynamic) — Matches phone wallpaper & dark mode", "SYSTEM_DYNAMIC");
+        RadioButton tLight = SettingsUi.radioRow(this, "Light — Gboard Material 3 light", "LIGHT");
         RadioButton tDark = SettingsUi.radioRow(this, "Dark — OLED-friendly low glare", "DARK");
         RadioButton tHc = SettingsUi.radioRow(this, "High-Contrast — Yellow on black (low vision)", "HIGH_CONTRAST");
+        group.addView(tDyn);
         group.addView(tLight);
         group.addView(tDark);
         group.addView(tHc);
@@ -346,7 +399,8 @@ public class SettingsCategoryActivity extends Activity {
         String cur = prefs.getThemeName();
         if ("DARK".equalsIgnoreCase(cur)) tDark.setChecked(true);
         else if ("HIGH_CONTRAST".equalsIgnoreCase(cur)) tHc.setChecked(true);
-        else tLight.setChecked(true);
+        else if ("LIGHT".equalsIgnoreCase(cur)) tLight.setChecked(true);
+        else tDyn.setChecked(true);
 
         group.setOnCheckedChangeListener((g, id) -> {
             RadioButton b = g.findViewById(id);
@@ -355,43 +409,99 @@ public class SettingsCategoryActivity extends Activity {
         card.addView(group);
         body.addView(card, SettingsUi.cardMargins(this));
 
+        LinearLayout borderCard = SettingsUi.groupCard(this);
+        borderCard.addView(SettingsUi.switchRow(this,
+                "Key borders",
+                "Show subtle outlines around keys for higher clarity",
+                prefs.isShowKeyBorders(), prefs::setShowKeyBorders));
+        body.addView(borderCard, SettingsUi.cardMargins(this));
+
         // Visual theme preview strip
         body.addView(SettingsUi.groupHeader(this, "Preview swatches"));
         LinearLayout swatches = new LinearLayout(this);
         swatches.setOrientation(LinearLayout.HORIZONTAL);
-        swatches.addView(makeSwatch("Light", "#F4F7F8", "#122026", "#0F5C6E"), SettingsUi.weightLp(1f, 0, SettingsUi.dp(this, 6)));
-        swatches.addView(makeSwatch("Dark", "#12171B", "#F1F5F8", "#1F8A9C"), SettingsUi.weightLp(1f, SettingsUi.dp(this, 3), SettingsUi.dp(this, 3)));
-        swatches.addView(makeSwatch("High-Contrast", "#000000", "#FFEA00", "#FFEA00"), SettingsUi.weightLp(1f, SettingsUi.dp(this, 6), 0));
+        ThemePalette dyn = ThemePalette.forContext(this, "SYSTEM_DYNAMIC");
+        swatches.addView(makeSwatchColor("Auto", dyn.rootBg, dyn.keyText, dyn.focusBorder),
+                SettingsUi.weightLp(1f, 0, SettingsUi.dp(this, 4)));
+        swatches.addView(makeSwatch("Light", "#EBEEF3", "#1F1F1F", "#1A73E8"),
+                SettingsUi.weightLp(1f, SettingsUi.dp(this, 2), SettingsUi.dp(this, 2)));
+        swatches.addView(makeSwatch("Dark", "#131314", "#E3E3E3", "#A8C7FA"),
+                SettingsUi.weightLp(1f, SettingsUi.dp(this, 2), SettingsUi.dp(this, 2)));
+        swatches.addView(makeSwatch("Contrast", "#000000", "#FFEA00", "#FFEA00"),
+                SettingsUi.weightLp(1f, SettingsUi.dp(this, 4), 0));
         LinearLayout.LayoutParams swLp = SettingsUi.matchWrap();
-        swLp.setMargins(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), SettingsUi.dp(this, 12));
+        swLp.setMargins(SettingsUi.dp(this, 14), 0, SettingsUi.dp(this, 14), SettingsUi.dp(this, 12));
         body.addView(swatches, swLp);
     }
 
     private View makeSwatch(String name, String bgHex, String textHex, String strokeHex) {
+        return makeSwatchColor(name, Color.parseColor(bgHex), Color.parseColor(textHex), Color.parseColor(strokeHex));
+    }
+
+    private View makeSwatchColor(String name, int bg, int textColor, int strokeColor) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setPadding(SettingsUi.dp(this, 8), SettingsUi.dp(this, 14), SettingsUi.dp(this, 8), SettingsUi.dp(this, 14));
-        box.setBackground(SettingsUi.roundedBox(this, Color.parseColor(bgHex), Color.parseColor(strokeHex), 12, 2));
+        box.setPadding(SettingsUi.dp(this, 6), SettingsUi.dp(this, 14), SettingsUi.dp(this, 6), SettingsUi.dp(this, 14));
+        box.setBackground(SettingsUi.roundedBox(this, bg, strokeColor, 16, 2));
         box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
 
         TextView sample = new TextView(this);
         sample.setText("अ A");
-        sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         sample.setTypeface(Typeface.DEFAULT_BOLD);
-        sample.setTextColor(Color.parseColor(textHex));
+        sample.setTextColor(textColor);
         box.addView(sample);
 
         TextView label = new TextView(this);
         label.setText(name);
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        label.setTextColor(Color.parseColor(textHex));
+        label.setTextColor(textColor);
         label.setPadding(0, SettingsUi.dp(this, 4), 0, 0);
         box.addView(label);
         return box;
     }
 
+    private void populateTextCorrection(LinearLayout body) {
+        body.addView(SettingsUi.groupHeader(this, "Corrections & shortcuts"));
+        LinearLayout corrCard = SettingsUi.groupCard(this);
+        corrCard.addView(SettingsUi.switchRow(this,
+                "Auto-capitalization",
+                "Capitalize the first word of each sentence on Latin layouts",
+                prefs.isAutoCapitalize(), prefs::setAutoCapitalize));
+        corrCard.addView(SettingsUi.fullDivider(this));
+        corrCard.addView(SettingsUi.switchRow(this,
+                "Double-space period / purna viram",
+                "Double-tap spacebar to insert . or । followed by a space",
+                prefs.isDoubleSpacePeriod(), prefs::setDoubleSpacePeriod));
+        corrCard.addView(SettingsUi.fullDivider(this));
+        corrCard.addView(SettingsUi.switchRow(this,
+                "Auto-punctuation & capitalization (voice)",
+                "Adds commas, ।, ?, and caps automatically with zero API cost",
+                prefs.isAutoPunctuation(), prefs::setAutoPunctuation));
+        corrCard.addView(SettingsUi.fullDivider(this));
+        corrCard.addView(SettingsUi.switchRow(this,
+                "Clean fillers & accidental repeats",
+                "Removes 'umm'/'अम्म' and stutters while keeping 'धीरे धीरे', 'बार बार'",
+                prefs.isCleanFillers(), prefs::setCleanFillers));
+        corrCard.addView(SettingsUi.fullDivider(this));
+        corrCard.addView(SettingsUi.switchRow(this,
+                "Smart spoken punctuation",
+                "Say 'comma'/'कॉमा', 'full stop'/'पूर्ण विराम', 'question mark', 'new line'",
+                prefs.isSmartPunctuation(), prefs::setSmartPunctuation));
+        body.addView(corrCard, SettingsUi.cardMargins(this));
+    }
+
     private void populateVoice(LinearLayout body) {
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
+        // Group 0: Master toggle (Gboard "Use voice typing")
+        LinearLayout masterCard = SettingsUi.groupCard(this);
+        masterCard.addView(SettingsUi.switchRow(this,
+                "Use voice typing",
+                "Show and enable microphone button on keyboard toolbar",
+                prefs.isUseVoiceTyping(), prefs::setUseVoiceTyping));
+        body.addView(masterCard, SettingsUi.cardMargins(this));
+
         // Group 1: Input & accuracy
         body.addView(SettingsUi.groupHeader(this, "Input & long dictation"));
         LinearLayout inputCard = SettingsUi.groupCard(this);
@@ -399,29 +509,34 @@ public class SettingsCategoryActivity extends Activity {
                 "Continuous hands-free listening",
                 "Auto-restarts mic after pauses until you tap Stop",
                 prefs.isContinuousVoice(), prefs::setContinuousVoice));
-        inputCard.addView(SettingsUi.divider(this));
+        inputCard.addView(SettingsUi.fullDivider(this));
         inputCard.addView(SettingsUi.switchRow(this,
                 "Live dictation text inside app",
                 "Shows words live while speaking so long sentences don't vanish",
                 prefs.isLiveComposingInApp(), prefs::setLiveComposingInApp));
-        inputCard.addView(SettingsUi.divider(this));
+        inputCard.addView(SettingsUi.fullDivider(this));
         inputCard.addView(SettingsUi.switchRow(this,
                 "Prefer offline speech recognition",
                 "Uses downloaded on-device voice packs when available",
                 prefs.isPreferOffline(), prefs::setPreferOffline));
-        inputCard.addView(SettingsUi.divider(this));
+        inputCard.addView(SettingsUi.fullDivider(this));
         inputCard.addView(SettingsUi.switchRow(this,
-                "Auto language switch (hi-IN ↔ en-IN)",
-                "Enable only if both Hindi & English offline voice packs are downloaded",
+                "Auto language switch (active ↔ English)",
+                "Enable only if offline voice packs are installed for both languages",
                 prefs.isAutoLangSwitch(), prefs::setAutoLangSwitch));
-        inputCard.addView(SettingsUi.divider(this));
+        inputCard.addView(SettingsUi.fullDivider(this));
+        inputCard.addView(SettingsUi.switchRow(this,
+                "Voice editing & language commands",
+                "Say 'delete last word', 'undo', 'clear all', 'switch to english'",
+                prefs.isVoiceCommandsEnabled(), prefs::setVoiceCommandsEnabled));
+        inputCard.addView(SettingsUi.fullDivider(this));
 
         TextView pauseLabel = new TextView(this);
         pauseLabel.setText("Pause tolerance (before cutting sentence)");
         pauseLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        pauseLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        pauseLabel.setTextColor(SettingsUi.TEXT_PRIMARY);
-        pauseLabel.setPadding(SettingsUi.dp(this, 16), SettingsUi.dp(this, 12), SettingsUi.dp(this, 16), SettingsUi.dp(this, 4));
+        pauseLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        pauseLabel.setTextColor(t.textPrimary);
+        pauseLabel.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 12), SettingsUi.dp(this, 18), SettingsUi.dp(this, 4));
         inputCard.addView(pauseLabel);
 
         RadioGroup pauseGroup = new RadioGroup(this);
@@ -446,31 +561,7 @@ public class SettingsCategoryActivity extends Activity {
         inputCard.addView(pauseGroup);
         body.addView(inputCard, SettingsUi.cardMargins(this));
 
-        // Group 2: Formatting & commands
-        body.addView(SettingsUi.groupHeader(this, "Formatting & voice commands"));
-        LinearLayout fmtCard = SettingsUi.groupCard(this);
-        fmtCard.addView(SettingsUi.switchRow(this,
-                "Auto-punctuation & capitalization",
-                "Adds commas, ।, ?, and caps automatically with zero API cost",
-                prefs.isAutoPunctuation(), prefs::setAutoPunctuation));
-        fmtCard.addView(SettingsUi.divider(this));
-        fmtCard.addView(SettingsUi.switchRow(this,
-                "Clean fillers & accidental repeats",
-                "Removes 'umm'/'अम्म' and stutters while keeping 'धीरे धीरे', 'बार बार'",
-                prefs.isCleanFillers(), prefs::setCleanFillers));
-        fmtCard.addView(SettingsUi.divider(this));
-        fmtCard.addView(SettingsUi.switchRow(this,
-                "Smart spoken punctuation",
-                "Say 'comma'/'कॉमा', 'full stop'/'पूर्ण विराम', 'question mark', 'new line'",
-                prefs.isSmartPunctuation(), prefs::setSmartPunctuation));
-        fmtCard.addView(SettingsUi.divider(this));
-        fmtCard.addView(SettingsUi.switchRow(this,
-                "Voice editing & language commands",
-                "Say 'delete last word', 'undo', 'clear all', 'switch to english'",
-                prefs.isVoiceCommandsEnabled(), prefs::setVoiceCommandsEnabled));
-        body.addView(fmtCard, SettingsUi.cardMargins(this));
-
-        // Group 3: Speech Engine & Diagnostics
+        // Group 2: Speech Engine & Diagnostics
         body.addView(SettingsUi.groupHeader(this, "Speech recognition engine"));
         LinearLayout engCard = SettingsUi.contentCard(this);
         RadioGroup engineGroup = new RadioGroup(this);
@@ -503,12 +594,31 @@ public class SettingsCategoryActivity extends Activity {
                 + "  •  On-Device: " + (onDeviceAvail ? "Yes ✓" : "No")
                 + "  •  Engines: " + Math.max(0, engines.size() - 1));
         diag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        diag.setTextColor(SettingsUi.TEXT_SECONDARY);
+        diag.setTextColor(t.textSecondary);
         diag.setPadding(0, SettingsUi.dp(this, 8), 0, SettingsUi.dp(this, 10));
         engCard.addView(diag);
 
         engCard.addView(SettingsUi.secondaryButton(this, "Test Voice Input Now (Popup Mic)", v -> launchVoiceTest()));
         body.addView(engCard, SettingsUi.cardMargins(this));
+
+        // Honest Multi-Script Accuracy Info Card
+        body.addView(SettingsUi.groupHeader(this, "Mixed-script accuracy info"));
+        LinearLayout infoCard = SettingsUi.contentCard(this);
+        TextView accInfo = new TextView(this);
+        accInfo.setText("VaaniKey uses Android's SpeechRecognizer + "
+                + ScriptSeparatorEngine.getTotalBuiltInDictionarySize()
+                + " built-in dictionary entries across "
+                + MultiScriptDictionaries.getSupportedScriptCount()
+                + " Indian & Urdu scripts (plus your Personal Dictionary).\n\n"
+                + "No current ASR engine (including Gboard, Whisper, or Sarvam) achieves 98% "
+                + "exact-word accuracy on live code-switched speech across all languages. "
+                + "Tip: On Samsung devices, 'System Default' often performs faster with real "
+                + "confidence scores than AiAi.");
+        accInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        accInfo.setTextColor(t.textSecondary);
+        accInfo.setLineSpacing(SettingsUi.dp(this, 2), 1f);
+        infoCard.addView(accInfo);
+        body.addView(infoCard, SettingsUi.cardMargins(this));
     }
 
     private void populateAccessibility(LinearLayout body) {

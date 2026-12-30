@@ -518,8 +518,14 @@ public final class VoiceTypingController {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && enableAutoLangSwitch) {
             ArrayList<String> allowed = new ArrayList<>();
             allowed.add(activeLocale);
-            if (!"en-IN".equalsIgnoreCase(activeLocale)) allowed.add("en-IN");
-            if (!"hi-IN".equalsIgnoreCase(activeLocale)) allowed.add("hi-IN");
+            boolean isIndianLocale = activeLocale.toUpperCase(Locale.ROOT).endsWith("-IN")
+                    || activeLocale.startsWith("ne-") || activeLocale.startsWith("sa-");
+            if (isIndianLocale) {
+                if (!"en-IN".equalsIgnoreCase(activeLocale)) allowed.add("en-IN");
+                if (!"hi-IN".equalsIgnoreCase(activeLocale) && allowed.size() < 3) allowed.add("hi-IN");
+            } else if (!activeLocale.toLowerCase(Locale.ROOT).startsWith("en-")) {
+                allowed.add("en-US");
+            }
             intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
             intent.putExtra(
                     RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,

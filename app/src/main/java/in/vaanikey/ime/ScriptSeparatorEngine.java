@@ -1212,11 +1212,11 @@ public final class ScriptSeparatorEngine {
             if (mode == ScriptMode.PURE_NATIVE) {
                 processedLine = cleanupPunctuationSpacing(line, languageId, mode, usePurnaViramForIndic);
             } else if (mode == ScriptMode.PURE_ENGLISH) {
-                processedLine = applyMappings(line, customDictionary, true);
+                processedLine = applyMappings(line, languageId, customDictionary, true);
                 processedLine = cleanupPunctuationSpacing(processedLine, "en", mode, false);
             } else {
-                // MIXED mode: keep Indic words in native script and English words in Latin script
-                processedLine = applyMappings(line, customDictionary, false);
+                // MIXED mode: keep native words in native script and English words in Latin script
+                processedLine = applyMappings(line, languageId, customDictionary, false);
                 processedLine = cleanupPunctuationSpacing(processedLine, languageId, mode, usePurnaViramForIndic);
             }
             out.append(processedLine);
@@ -1231,6 +1231,7 @@ public final class ScriptSeparatorEngine {
 
     private static String applyMappings(
             String input,
+            String languageId,
             Map<String, String> customDictionary,
             boolean pureEnglishMode) {
         String text = input;
@@ -1251,7 +1252,24 @@ public final class ScriptSeparatorEngine {
             }
         }
 
-        // 2. Apply built-in multi-word phrases (longest-first, boundary-safe so Indic words aren't corrupted)
+        // 1b. Apply regional multi-word phrases (e.g. Urdu "کی بورڈ", "واٹس ایپ", "آن لائن")
+        Map<String, String> regionalMap = MultiScriptDictionaries.getForLanguage(languageId);
+        if (regionalMap != null && !regionalMap.isEmpty()) {
+            List<Map.Entry<String, String>> regionalPhrases = new ArrayList<>();
+            for (Map.Entry<String, String> entry : regionalMap.entrySet()) {
+                if (entry.getKey().contains(" ")) {
+                    regionalPhrases.add(entry);
+                }
+            }
+            regionalPhrases.sort((a, b) -> Integer.compare(b.getKey().length(), a.getKey().length()));
+            for (Map.Entry<String, String> entry : regionalPhrases) {
+                if (text.contains(entry.getKey())) {
+                    text = replacePhraseWithBoundary(text, entry.getKey(), entry.getValue());
+                }
+            }
+        }
+
+        // 2. Apply built-in Devanagari multi-word phrases (longest-first, boundary-safe so Indic words aren't corrupted)
         List<Map.Entry<String, String>> builtInPhrases = new ArrayList<>(PHRASE_MAP.entrySet());
         builtInPhrases.sort((a, b) -> Integer.compare(b.getKey().length(), a.getKey().length()));
         for (Map.Entry<String, String> entry : builtInPhrases) {
@@ -1267,7 +1285,7 @@ public final class ScriptSeparatorEngine {
         String[] origCoreArr = new String[tokens.length];
         String[] resolvedArr = new String[tokens.length];
 
-        // Pass 1: Resolve unambiguous single-word mappings (custom dictionary + built-in dictionary)
+        // Pass 1: Resolve unambiguous single-word mappings (custom -> regional -> Devanagari)
         for (int i = 0; i < tokens.length; i++) {
             String token = tokens[i];
             String leading = "";
@@ -1294,6 +1312,8 @@ public final class ScriptSeparatorEngine {
             String replacement = null;
             if (customDictionary != null && customDictionary.containsKey(core)) {
                 replacement = customDictionary.get(core);
+            } else if (regionalMap != null && regionalMap.containsKey(core)) {
+                replacement = regionalMap.get(core);
             } else if (DEVA_TO_EN.containsKey(core)) {
                 replacement = DEVA_TO_EN.get(core);
             } else if (!pureEnglishMode && core.length() > 1 && core.endsWith("ें")) {
@@ -1459,6 +1479,10 @@ public final class ScriptSeparatorEngine {
 
     public static int getBuiltInDictionarySize() {
         return DEVA_TO_EN.size() + PHRASE_MAP.size();
+    }
+
+    public static int getTotalBuiltInDictionarySize() {
+        return getBuiltInDictionarySize() + MultiScriptDictionaries.getTotalEntryCount();
     }
 
     public static Map<String, String> getSampleBuiltInEntries() {

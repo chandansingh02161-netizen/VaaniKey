@@ -38,6 +38,7 @@ jobs:
           mkdir -p build-tests
           javac --release 17 -encoding UTF-8 -d build-tests \
             app/src/main/java/in/vaanikey/ime/LanguageProfile.java \
+            app/src/main/java/in/vaanikey/ime/MultiScriptDictionaries.java \
             app/src/main/java/in/vaanikey/ime/ScriptSeparatorEngine.java \
             app/src/main/java/in/vaanikey/ime/AutoPunctuationEngine.java \
             app/src/main/java/in/vaanikey/ime/DictationSessionBuffer.java \
@@ -68,7 +69,7 @@ jobs:
             --java build-ci/gen \
             --min-sdk-version 24 \
             --target-sdk-version 35 \
-            --version-code 9 \
+            --version-code 10 \
             --version-name "${TAG_NAME#v}" \
             --auto-add-overlay \
             build-ci/compiled_res.zip
