@@ -69,7 +69,7 @@ jobs:
             --java build-ci/gen \
             --min-sdk-version 24 \
             --target-sdk-version 35 \
-            --version-code 11 \
+            --version-code 12 \
             --version-name "${TAG_NAME#v}" \
             --auto-add-overlay \
             build-ci/compiled_res.zip

@@ -6,16 +6,23 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.speech.RecognitionListener;
 import android.speech.RecognitionService;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -171,12 +178,31 @@ public final class VoiceTypingController {
     private String lastSessionPartial = "";
     private boolean partialRescuedOrCommitted = false;
 
+    // API 33+ continuous mic-owned segmented streaming (EXTRA_AUDIO_SOURCE + EXTRA_SEGMENTED_SESSION)
+    private static final int AUDIO_SAMPLE_RATE = 16000;
+    private static final long SEGMENTED_EOF_WAIT_MS = 900L;
+    private final Set<String> segmentedUnsupportedEngines = new HashSet<>();
+    private volatile boolean segmentedSessionActive = false;
+    private volatile boolean awaitingSegmentedEof = false;
+    private volatile boolean audioPumpRunning = false;
+    private int segmentResultCount = 0;
+    private AudioRecord audioRecord;
+    private ParcelFileDescriptor audioReadFd;
+    private Thread audioPumpThread;
+
     private VoiceState state = VoiceState.IDLE;
     private long recognizerGeneration = 0L;
     private int sessionCounter = 0;
     private String currentAttemptId = "none";
     private SessionStats activeStats = new SessionStats("none", System.currentTimeMillis());
     private String pendingRestartReason = "";
+
+    private final Runnable segmentedStopTimeoutRunnable = () -> {
+        if (awaitingSegmentedEof) {
+            VaaniLogger.voice("SEG_EOF_TIMEOUT", currentAttemptId + " finalizing stop after " + SEGMENTED_EOF_WAIT_MS + "ms");
+            finalizeSegmentedStop("eof-timeout");
+        }
+    };
 
     private final Runnable restartRunnable = new Runnable() {
         @Override
@@ -383,17 +409,208 @@ public final class VoiceTypingController {
         return true;
     }
 
+    private String engineCacheKey() {
+        if (useOnDeviceRecognizer) return "<on-device>";
+        return (activeEngineFlat != null && !activeEngineFlat.isEmpty()) ? activeEngineFlat : "<default>";
+    }
+
+    private boolean shouldUseSegmentedMode() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && continuousMode
+                && !useMinimalIntent
+                && !segmentedUnsupportedEngines.contains(engineCacheKey());
+    }
+
+    public boolean isSegmentedActive() {
+        return segmentedSessionActive;
+    }
+
+    private void finalizeSegmentedStop(String reason) {
+        mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
+        awaitingSegmentedEof = false;
+        segmentedSessionActive = false;
+        stopAudioPump();
+        rescuePartialIfAny(reason);
+        cancelAndDestroy(reason);
+        setState(VoiceState.IDLE, "stopped");
+        listener.onRmsChanged(0f);
+        listener.onStateChanged(false, "Voice paused");
+    }
+
+    private ParcelFileDescriptor startAudioPipe(String attemptId, long gen) {
+        stopAudioPump();
+        closeReadPipe();
+        int minBuf = AudioRecord.getMinBufferSize(
+                AUDIO_SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        if (minBuf <= 0) {
+            minBuf = 6400;
+        }
+        final int bufSize = Math.max(minBuf * 2, 6400);
+        AudioRecord rec = null;
+        try {
+            rec = new AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    AUDIO_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufSize);
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                rec.release();
+                rec = new AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        AUDIO_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufSize);
+            }
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                VaaniLogger.error("SEG_AUDIO", attemptId + " AudioRecord failed to initialize");
+                rec.release();
+                return null;
+            }
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            final ParcelFileDescriptor readFd = pipe[0];
+            final ParcelFileDescriptor writeFd = pipe[1];
+            audioRecord = rec;
+            audioReadFd = readFd;
+            audioPumpRunning = true;
+            rec.startRecording();
+            if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                VaaniLogger.error("SEG_AUDIO", attemptId + " AudioRecord not recording");
+                stopAudioPump();
+                closeReadPipe();
+                return null;
+            }
+            final AudioRecord activeRec = rec;
+            audioPumpThread = new Thread(() -> {
+                byte[] buf = new byte[1280]; // 40ms @ 16kHz PCM16 mono
+                long lastRmsPostMs = 0L;
+                try (ParcelFileDescriptor.AutoCloseOutputStream out =
+                             new ParcelFileDescriptor.AutoCloseOutputStream(writeFd)) {
+                    while (audioPumpRunning) {
+                        int read = activeRec.read(buf, 0, buf.length);
+                        if (read > 0) {
+                            out.write(buf, 0, read);
+                            // Compute real mic energy & throttle UI updates to ~10 Hz
+                            long now = System.currentTimeMillis();
+                            if (now - lastRmsPostMs >= 100L) {
+                                lastRmsPostMs = now;
+                                double sumSq = 0d;
+                                int samples = read / 2;
+                                for (int i = 0; i + 1 < read; i += 2) {
+                                    short s = (short) ((buf[i] & 0xFF) | (buf[i + 1] << 8));
+                                    double v = s / 32768.0;
+                                    sumSq += v * v;
+                                }
+                                if (samples > 0) {
+                                    double rms = Math.sqrt(sumSq / samples);
+                                    float rmsDb = (float) (20.0 * Math.log10(Math.max(rms, 1e-4)));
+                                    // Map -55dB..-12dB -> -2..10 to match SpeechRecognizer scale
+                                    final float mapped = Math.max(-2f, Math.min(10f, (rmsDb + 45f) * (12f / 35f) - 2f));
+                                    if (gen == recognizerGeneration && (userWantsListening || awaitingSegmentedEof)) {
+                                        activeStats.recordRms(mapped);
+                                        final float norm = Math.max(0f, Math.min(1f, (mapped + 2f) / 12f));
+                                        mainHandler.post(() -> listener.onRmsChanged(norm));
+                                    }
+                                }
+                            }
+                        } else if (read < 0) {
+                            VaaniLogger.error("SEG_AUDIO", attemptId + " AudioRecord read err=" + read);
+                            break;
+                        }
+                    }
+                    out.flush();
+                } catch (IOException e) {
+                    if (audioPumpRunning) {
+                        VaaniLogger.voice("SEG_PIPE_CLOSED", attemptId + " " + e.getMessage());
+                    }
+                } finally {
+                    try {
+                        activeRec.stop();
+                    } catch (RuntimeException ignored) {
+                    }
+                    try {
+                        activeRec.release();
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }, "vaanikey-audio-pipe-" + attemptId);
+            audioPumpThread.setDaemon(true);
+            audioPumpThread.start();
+            VaaniLogger.voice("SEG_PIPE_START", attemptId + " sr=" + AUDIO_SAMPLE_RATE + " buf=" + bufSize);
+            return readFd;
+        } catch (IOException | RuntimeException e) {
+            VaaniLogger.error("SEG_AUDIO_EX", attemptId + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
+            if (rec != null) {
+                try {
+                    rec.release();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            stopAudioPump();
+            closeReadPipe();
+            return null;
+        }
+    }
+
+    private void stopAudioPump() {
+        audioPumpRunning = false;
+        AudioRecord rec = audioRecord;
+        audioRecord = null;
+        if (rec != null) {
+            try {
+                if (rec.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    rec.stop();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+        Thread t = audioPumpThread;
+        audioPumpThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            t.interrupt();
+        }
+    }
+
+    private void closeReadPipe() {
+        ParcelFileDescriptor fd = audioReadFd;
+        audioReadFd = null;
+        if (fd != null) {
+            try {
+                fd.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     public void stop() {
         boolean wasListening = userWantsListening;
         boolean hasPartial = !partialRescuedOrCommitted && !lastSessionPartial.isEmpty();
         VaaniLogger.voice("USER_STOP", currentAttemptId
                 + " wasListening=" + wasListening
+                + " seg=" + segmentedSessionActive
                 + " hasPartial=" + hasPartial
                 + " " + activeStats.summary());
-        setState(VoiceState.STOPPING, "user-stop");
-        userWantsListening = false;
         mainHandler.removeCallbacks(restartRunnable);
         pendingRestartReason = "";
+        if (segmentedSessionActive && wasListening && recognizer != null) {
+            setState(VoiceState.STOPPING, "user-stop-seg-eof");
+            userWantsListening = false;
+            awaitingSegmentedEof = true;
+            // Close mic + write end of pipe so recognizer flushes the last spoken words cleanly!
+            stopAudioPump();
+            mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
+            mainHandler.postDelayed(segmentedStopTimeoutRunnable, SEGMENTED_EOF_WAIT_MS);
+            return;
+        }
+        setState(VoiceState.STOPPING, "user-stop");
+        userWantsListening = false;
+        awaitingSegmentedEof = false;
+        segmentedSessionActive = false;
+        mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
+        stopAudioPump();
         rescuePartialIfAny("user-stop");
         cancelAndDestroy("user-stop");
         setState(VoiceState.IDLE, "stopped");
@@ -405,11 +622,16 @@ public final class VoiceTypingController {
         if (userWantsListening || recognizer != null) {
             VaaniLogger.voice("CTRL_DESTROY", currentAttemptId
                     + " wasListening=" + userWantsListening
+                    + " seg=" + segmentedSessionActive
                     + " " + activeStats.summary());
         }
         userWantsListening = false;
+        awaitingSegmentedEof = false;
+        segmentedSessionActive = false;
         mainHandler.removeCallbacks(restartRunnable);
+        mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
         pendingRestartReason = "";
+        stopAudioPump();
         rescuePartialIfAny("destroy");
         cancelAndDestroy("destroy");
         setState(VoiceState.IDLE, "destroyed");
@@ -435,6 +657,8 @@ public final class VoiceTypingController {
 
     private void cancelAndDestroy(String reason) {
         recognizerGeneration++;
+        stopAudioPump();
+        segmentedSessionActive = false;
         if (recognizer != null) {
             try {
                 recognizer.cancel();
@@ -448,10 +672,13 @@ public final class VoiceTypingController {
             }
             recognizer = null;
         }
+        closeReadPipe();
     }
 
     private void destroyRecognizerOnly(String reason) {
         recognizerGeneration++;
+        stopAudioPump();
+        segmentedSessionActive = false;
         if (recognizer != null) {
             try {
                 recognizer.destroy();
@@ -460,6 +687,7 @@ public final class VoiceTypingController {
             }
             recognizer = null;
         }
+        closeReadPipe();
     }
 
     private void ensureRecognizer(long gen, String attemptId) {
@@ -491,7 +719,7 @@ public final class VoiceTypingController {
         VaaniLogger.voice("REC_CREATE", attemptId + " gen=" + gen + " mode=" + creationMode);
     }
 
-    private Intent buildRecognitionIntent() {
+    private Intent buildRecognitionIntent(ParcelFileDescriptor audioPipe) {
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
@@ -511,6 +739,16 @@ public final class VoiceTypingController {
             intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         }
 
+        // Android 13+ (API 33): Continuous mic-owned segmented streaming!
+        // The OS/Google VAD CANNOT cut off the microphone early; session ends ONLY when we close the pipe on Stop.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && audioPipe != null) {
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, audioPipe);
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1);
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, AUDIO_SAMPLE_RATE);
+            intent.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE);
+        }
+
         // Android 13+ (API 33): Native unspoken auto-punctuation & capitalization
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && enableAutoFormatting) {
             intent.putExtra(
@@ -519,6 +757,13 @@ public final class VoiceTypingController {
             intent.putExtra(
                     RecognizerIntent.EXTRA_HIDE_PARTIAL_TRAILING_PUNCTUATION,
                     true);
+        }
+
+        // Android 13+ (API 33): Lightweight biasing strings for common Hinglish/tech terms
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && activeLocale.startsWith("hi")) {
+            intent.putStringArrayListExtra(
+                    RecognizerIntent.EXTRA_BIASING_STRINGS,
+                    new ArrayList<>(Arrays.asList("VaaniKey", "Android", "WhatsApp", "YouTube", "Google", "TalkBack")));
         }
 
         // Android 14+ (API 34): Opt-in auto language switch (requires downloaded offline packs)
@@ -542,7 +787,7 @@ public final class VoiceTypingController {
                     allowed);
         }
 
-        // Pass long values per Android RecognizerIntent spec so modern engines honor silence tolerances
+        // Pass long values per Android RecognizerIntent spec (used by engines that honor them)
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 6000L);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, (long) silenceTimeoutMs);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
@@ -555,6 +800,7 @@ public final class VoiceTypingController {
         StringBuilder sb = new StringBuilder();
         sb.append("lang=").append(activeLocale);
         sb.append(" minimal=").append(useMinimalIntent);
+        sb.append(" seg=").append(segmentedSessionActive);
         if (!useMinimalIntent) {
             sb.append(" offline=").append(intent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -578,6 +824,8 @@ public final class VoiceTypingController {
 
     private void startSessionInternal() {
         if (!userWantsListening) return;
+        mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
+        awaitingSegmentedEof = false;
         sessionCounter++;
         recognizerGeneration++;
         final long gen = recognizerGeneration;
@@ -586,11 +834,22 @@ public final class VoiceTypingController {
         activeStats = new SessionStats(attemptId, System.currentTimeMillis());
         lastSessionPartial = "";
         partialRescuedOrCommitted = false;
+        segmentResultCount = 0;
 
         try {
             setState(VoiceState.STARTING, "startListening");
             ensureRecognizer(gen, attemptId);
-            Intent intent = buildRecognitionIntent();
+            ParcelFileDescriptor audioPipe = null;
+            if (shouldUseSegmentedMode()) {
+                audioPipe = startAudioPipe(attemptId, gen);
+                segmentedSessionActive = (audioPipe != null);
+                if (!segmentedSessionActive) {
+                    VaaniLogger.voice("SEG_FALLBACK", attemptId + " AudioRecord pipe unavailable; using standard mic");
+                }
+            } else {
+                segmentedSessionActive = false;
+            }
+            Intent intent = buildRecognitionIntent(audioPipe);
             // Log SESSION_START BEFORE calling startListening() so synchronous callbacks appear AFTER it!
             VaaniLogger.voice("SESSION_START", attemptId
                     + " gen=" + gen
@@ -600,8 +859,15 @@ public final class VoiceTypingController {
             recognizer.startListening(intent);
         } catch (RuntimeException e) {
             VaaniLogger.error("START_EX", attemptId
+                    + " seg=" + segmentedSessionActive
                     + " " + getActiveTierDescription()
                     + " ex=" + e.getClass().getSimpleName() + ":" + e.getMessage());
+            if (segmentedSessionActive) {
+                segmentedUnsupportedEngines.add(engineCacheKey());
+                cancelAndDestroy("seg-start-ex");
+                scheduleRestart(180, "seg-start-fallback");
+                return;
+            }
             rescuePartialIfAny("start-exception");
             if (!tryAdvanceFallback("Start exception: " + e.getMessage())) {
                 userWantsListening = false;
@@ -612,6 +878,7 @@ public final class VoiceTypingController {
     }
 
     private String buildListeningLabel() {
+        if (segmentedSessionActive) return "HD Stream (" + activeLocale + ") — tap Stop when done";
         if (useOnDeviceRecognizer) return "Listening on-device (" + activeLocale + ")…";
         if (useMinimalIntent) return "Listening safe mode (" + activeLocale + ")…";
         return "Listening (" + activeLocale + ")…";
@@ -828,8 +1095,25 @@ public final class VoiceTypingController {
             listener.onRmsChanged(0f);
             boolean hadPartial = !partialRescuedOrCommitted && !lastSessionPartial.isEmpty();
             String errDesc = describeError(error);
+            if (awaitingSegmentedEof) {
+                VaaniLogger.voice("SEG_EOF_ERR", attemptId + " " + errDesc);
+                finalizeSegmentedStop("seg-eof-err-" + error);
+                return;
+            }
             if (!userWantsListening) {
                 VaaniLogger.voice("ERROR_IGNORED", attemptId + " " + errDesc + " (stopped) " + activeStats.summary());
+                return;
+            }
+            if (segmentedSessionActive && segmentResultCount == 0
+                    && (error == SpeechRecognizer.ERROR_CLIENT
+                    || error == SpeechRecognizer.ERROR_AUDIO
+                    || error == SpeechRecognizer.ERROR_SERVER
+                    || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
+                VaaniLogger.voice("SEG_FALLBACK", attemptId + " engine rejected segmented mode: " + errDesc + " -> standard mic");
+                segmentedUnsupportedEngines.add(engineCacheKey());
+                rescuePartialIfAny("seg-fallback-" + error);
+                cancelAndDestroy("seg-fallback");
+                scheduleRestart(180, "seg-fallback-" + error);
                 return;
             }
             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
@@ -940,10 +1224,21 @@ public final class VoiceTypingController {
                     ? results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
                     : null;
 
-            if (!userWantsListening) {
+            if (!userWantsListening && !awaitingSegmentedEof) {
                 VaaniLogger.voice("FINAL_IGNORED", attemptId + " (stopped) "
                         + " keys=" + bundleKeys(results)
                         + " candidates=" + VaaniLogger.describeCandidates(matches, scores, passwordMode));
+                return;
+            }
+            if (awaitingSegmentedEof) {
+                VaaniLogger.voice("SEG_FINAL", attemptId + " trailing onResults during stop EOF: "
+                        + VaaniLogger.describeCandidates(matches, scores, passwordMode));
+                if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
+                    partialRescuedOrCommitted = true;
+                    lastSessionPartial = "";
+                    listener.onFinalResult(matches.get(0), matches.get(0));
+                }
+                finalizeSegmentedStop("seg-eof-onresults");
                 return;
             }
             consecutiveHardErrors = 0;
@@ -1034,6 +1329,59 @@ public final class VoiceTypingController {
         public void onEvent(int eventType, Bundle params) {
             if (isStale("onEvent:" + eventType)) return;
             VaaniLogger.voice("ENGINE_EVENT", attemptId + " type=" + eventType + " keys=" + bundleKeys(params));
+        }
+
+        @Override
+        public void onSegmentResults(Bundle segmentResults) {
+            if (isStale("onSegmentResults")) return;
+            ArrayList<String> matches = segmentResults != null
+                    ? segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    : null;
+            float[] scores = segmentResults != null
+                    ? segmentResults.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                    : null;
+            if (!userWantsListening && !awaitingSegmentedEof) {
+                VaaniLogger.voice("SEG_IGNORED", attemptId + " (stopped) candidates="
+                        + VaaniLogger.describeCandidates(matches, scores, passwordMode));
+                return;
+            }
+            segmentResultCount++;
+            consecutiveHardErrors = 0;
+            sameEngineTransientRetries = 0;
+            VaaniLogger.voice("SEGMENT", attemptId + " seg#" + segmentResultCount
+                    + " eofWait=" + awaitingSegmentedEof
+                    + " keys=" + bundleKeys(segmentResults)
+                    + " " + activeStats.summary()
+                    + " candidates=" + VaaniLogger.describeCandidates(matches, scores, passwordMode));
+            if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
+                String top = matches.get(0);
+                partialRescuedOrCommitted = true;
+                lastSessionPartial = "";
+                listener.onFinalResult(top, top);
+            } else {
+                rescuePartialIfAny("empty-segment");
+            }
+            // Keep mic streaming uninterrupted — do NOT restart session!
+            if (userWantsListening) {
+                setState(VoiceState.READY, "segment-continue");
+                listener.onStateChanged(true, buildListeningLabel());
+            }
+        }
+
+        @Override
+        public void onEndOfSegmentedSession() {
+            if (isStale("onEndOfSegmentedSession")) return;
+            VaaniLogger.voice("SEG_END", attemptId + " segs=" + segmentResultCount
+                    + " eofWait=" + awaitingSegmentedEof
+                    + " " + activeStats.summary());
+            if (awaitingSegmentedEof) {
+                finalizeSegmentedStop("seg-eof-clean");
+            } else if (userWantsListening && continuousMode) {
+                cancelAndDestroy("seg-unexpected-end");
+                scheduleRestart(180, "seg-end-restart");
+            } else {
+                finalizeSegmentedStop("seg-end-idle");
+            }
         }
     }
 }

@@ -491,6 +491,36 @@ public final class CoreEngineTests {
                 DictationSessionBuffer.shouldHoldChunk("चलिए क्या इसमें सही तरीके से typing होती है और अगर मैं हिंदी"));
         assertTrue("Explicit purna viram must NOT be held",
                 !DictationSessionBuffer.shouldHoldChunk("अगर मैं हिंदी।"));
+
+        // v1.4.2 real log (vaanikey-log-20261230-120203) regressions:
+        VoiceCommandProcessor.Result popup1 = VoiceCommandProcessor.processUtterance(
+                "अब देखते हैं क्या इसमें सही तरीके से लिखा जाता है लिखावट कैसी होती है यह भी देखने वाली बात होगी आई थिंक आईटी विल बेटर ओं थिस टाइम",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, empty);
+        assertEquals("Log #1/#2: I think it will better on this time + no false ?",
+                "अब देखते हैं क्या इसमें सही तरीके से लिखा जाता है लिखावट कैसी होती है यह भी देखने वाली बात होगी I think it will better on this time।",
+                popup1.text);
+
+        VoiceCommandProcessor.Result popup2 = VoiceCommandProcessor.processUtterance(
+                "तो अब देखा जाएगा कि इसमें कैसे लिखा जाता है",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, empty);
+        assertEquals("Log #3/#4: देखा जाएगा indirect guard avoids false ?",
+                "तो अब देखा जाएगा कि इसमें कैसे लिखा जाता है।",
+                popup2.text);
+
+        assertTrue("Log #5/#6: trailing 'और' must be held until sentence completes",
+                DictationSessionBuffer.shouldHoldChunk("अब देखते हैं क्या इसमें सही तरीके से लिखा जाए कि कई बार वाक्य को छोड़ दिया जाता है और"));
+
+        // Acronym IT vs pronoun it safety
+        assertEquals("आईटी कंपनी keeps uppercase IT", "मैं IT company में काम करता हूँ",
+                ScriptSeparatorEngine.process("मैं आईटी कंपनी में काम करता हूँ", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Hindi बीन instrument preserved", "बीन बजाओ",
+                ScriptSeparatorEngine.process("बीन बजाओ", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Hindi सो जाओ preserved", "अब सो जाओ",
+                ScriptSeparatorEngine.process("अब सो जाओ", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("English have been working", "have been working",
+                ScriptSeparatorEngine.process("हैव बीन वर्किंग", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("English so much better", "so much better",
+                ScriptSeparatorEngine.process("सो मच बेटर", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
     }
 
     private static void testMultiScriptMixedVoiceSeparation() {

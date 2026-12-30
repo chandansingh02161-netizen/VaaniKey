@@ -57,6 +57,9 @@ public class SettingsCategoryActivity extends Activity {
     // Test pad references
     private EditText testPad;
     private TextView demoPreview;
+    private Button inlineTestVoiceBtn;
+    private VoiceTypingController testVoiceController;
+    private final DictationSessionBuffer testDictationBuffer = new DictationSessionBuffer();
 
     // Update page references
     private TextView updateStatusText;
@@ -83,6 +86,23 @@ public class SettingsCategoryActivity extends Activity {
             pendingDownloadedApk = null;
             verifyAndLaunchInstaller(this, apk, AppUpdater.RELEASES_PAGE_URL);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        if (testVoiceController != null && testVoiceController.isListening()) {
+            testVoiceController.stop();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (testVoiceController != null) {
+            testVoiceController.destroy();
+            testVoiceController = null;
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -681,7 +701,10 @@ public class SettingsCategoryActivity extends Activity {
         }), SettingsUi.weightLp(1f, SettingsUi.dp(this, 4), 0));
         card.addView(row, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
 
-        card.addView(SettingsUi.primaryButton(this, "Test Voice Input (Popup Mic)", v -> launchVoiceTest()),
+        inlineTestVoiceBtn = SettingsUi.primaryButton(this, "Start Continuous Voice Test (VaaniKey Engine)", v -> toggleInlineVoiceTest());
+        card.addView(inlineTestVoiceBtn, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
+
+        card.addView(SettingsUi.secondaryButton(this, "Popup Mic (System Single-Shot Fallback)", v -> launchVoiceTest()),
                 SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
         card.addView(SettingsUi.secondaryButton(this, "Run Script Separation Demo", v -> runSeparationDemo()));
 
@@ -748,6 +771,149 @@ public class SettingsCategoryActivity extends Activity {
         }
         if (testPad != null) {
             testPad.setText(res.text);
+        }
+    }
+
+    private void toggleInlineVoiceTest() {
+        if (testVoiceController != null && testVoiceController.isListening()) {
+            testVoiceController.stop();
+            return;
+        }
+        testDictationBuffer.resetSession();
+        if (testVoiceController == null) {
+            testVoiceController = new VoiceTypingController(this, new VoiceTypingController.Listener() {
+                @Override
+                public void onStateChanged(boolean listening, String statusMessage) {
+                    if (inlineTestVoiceBtn != null) {
+                        inlineTestVoiceBtn.setText(listening
+                                ? "⏹ Stop Continuous Voice Test"
+                                : "Start Continuous Voice Test (VaaniKey Engine)");
+                    }
+                    if (!listening) {
+                        flushInlineTestPending("stop");
+                    }
+                    if (demoPreview != null && listening) {
+                        demoPreview.setText("Status: " + statusMessage);
+                    }
+                }
+
+                @Override
+                public void onRmsChanged(float normalizedLevel) {
+                }
+
+                @Override
+                public void onPartialResult(String partialText) {
+                    testDictationBuffer.updatePartial(partialText);
+                    String merged = testDictationBuffer.previewWithPartial(partialText);
+                    String preview = ScriptSeparatorEngine.process(
+                            merged,
+                            prefs.getActiveLanguage(),
+                            prefs.getScriptMode(),
+                            prefs.getCustomDictionary(),
+                            prefs.isUsePurnaViram());
+                    if (demoPreview != null) {
+                        String tag = testVoiceController != null && testVoiceController.isSegmentedActive()
+                                ? "HD Stream" : "Standard";
+                        demoPreview.setText(tag + " (live):\n" + preview);
+                    }
+                }
+
+                @Override
+                public void onRescuePartial(String partialText) {
+                    handleInlineTestChunk(partialText, true);
+                }
+
+                @Override
+                public void onFinalResult(String formattedText, String rawText) {
+                    handleInlineTestChunk(formattedText, false);
+                }
+
+                @Override
+                public void onSilencePause() {
+                    flushInlineTestPending("silence");
+                }
+
+                @Override
+                public void onLanguageDetected(String languageTag) {
+                }
+
+                @Override
+                public void onError(String message, boolean suggestPopupFallback) {
+                    flushInlineTestPending("error");
+                    if (demoPreview != null) {
+                        demoPreview.setText("Error: " + message);
+                    }
+                    Toast.makeText(SettingsCategoryActivity.this, message, Toast.LENGTH_LONG).show();
+                }
+
+                @Override
+                public void onPermissionMissing() {
+                    Toast.makeText(SettingsCategoryActivity.this,
+                            "Grant Microphone permission from VaaniKey home screen.", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+        LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
+        String voiceLocale = prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH
+                ? "en-IN" : lp.voiceLocale;
+        testVoiceController.configure(
+                voiceLocale,
+                true,
+                prefs.isPreferOffline(),
+                prefs.isAutoPunctuation(),
+                prefs.isAutoLangSwitch() && prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.MIXED,
+                prefs.getSpeechEngineComponent(),
+                prefs.getPauseToleranceMs());
+        testVoiceController.start();
+    }
+
+    private void handleInlineTestChunk(String rawChunk, boolean force) {
+        if (rawChunk == null || rawChunk.trim().isEmpty()) return;
+        String textToProcess = rawChunk;
+        if (!force && prefs.isWaitForCompleteSentence()) {
+            String merged = testDictationBuffer.appendPendingChunk(rawChunk);
+            if (DictationSessionBuffer.shouldHoldChunk(merged)) {
+                if (testVoiceController != null) testVoiceController.setFastRestartForHold(true);
+                if (demoPreview != null) {
+                    demoPreview.setText("⏳ Holding incomplete sentence:\n" + merged + " …");
+                }
+                return;
+            }
+            textToProcess = testDictationBuffer.consumePending();
+        } else if (testDictationBuffer.hasPending()) {
+            textToProcess = testDictationBuffer.appendPendingChunk(rawChunk);
+            testDictationBuffer.consumePending();
+        }
+        VoiceCommandProcessor.Result res = VoiceCommandProcessor.processUtterance(
+                textToProcess,
+                prefs.getActiveLanguage(),
+                prefs.getScriptMode(),
+                false,
+                prefs.isSmartPunctuation(),
+                prefs.isUsePurnaViram(),
+                prefs.isAutoPunctuation(),
+                prefs.isCleanFillers(),
+                prefs.getCustomDictionary());
+        String out = (res.text != null && !res.text.isEmpty()) ? res.text : textToProcess;
+        String deduped = testDictationBuffer.deduplicateAndRecord(out);
+        if (!deduped.isEmpty() && testPad != null) {
+            String existing = testPad.getText().toString();
+            String sep = existing.isEmpty() || existing.endsWith(" ") || existing.endsWith("\n") ? "" : " ";
+            testPad.append(sep + deduped);
+        }
+        VaaniLogger.text("TEST_INLINE_PIPE", "raw=" + VaaniLogger.describeText(textToProcess, false)
+                + " out=" + VaaniLogger.describeText(deduped, false));
+        if (demoPreview != null) {
+            demoPreview.setText("Spoken (raw):\n" + textToProcess + "\n\nProcessed output:\n" + deduped);
+        }
+    }
+
+    private void flushInlineTestPending(String reason) {
+        if (!testDictationBuffer.hasPending()) return;
+        String pending = testDictationBuffer.consumePending();
+        if (pending != null && !pending.trim().isEmpty()) {
+            VaaniLogger.voice("TEST_HOLD_FLUSH", "reason=" + reason + " " + VaaniLogger.describeText(pending, false));
+            handleInlineTestChunk(pending, true);
         }
     }
 

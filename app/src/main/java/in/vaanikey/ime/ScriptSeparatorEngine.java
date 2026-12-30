@@ -1218,6 +1218,74 @@ public final class ScriptSeparatorEngine {
         addDeva("फूड", "food");
         addDeva("प्राइस", "price");
         addDeva("रिचार्ज", "recharge");
+
+        // High-frequency everyday English words commonly emitted in Devanagari by Hindi ASR
+        addDeva("बेटर", "better");
+        addDeva("थिस", "this");
+        addDeva("थैट", "that");
+        addDeva("थिंग", "thing");
+        addDeva("थिंग्स", "things");
+        addDeva("फर्स्ट", "first");
+        addDeva("थर्ड", "third");
+        addDeva("मोस्ट", "most");
+        addDeva("अंडर", "under");
+        addDeva("ओवर", "over");
+        addDeva("अराउंड", "around");
+        addDeva("अवे", "away");
+        addDeva("डाउन", "down");
+        addDeva("फाइन", "fine");
+        addDeva("फ़ाइन", "fine");
+        addDeva("ग्रेट", "great");
+        addDeva("बैड", "bad");
+        addDeva("स्मॉल", "small");
+        addDeva("स्माल", "small");
+        addDeva("प्रोबेबली", "probably");
+        addDeva("कंप्लीटली", "completely");
+        addDeva("करंटली", "currently");
+        addDeva("रिसेंटली", "recently");
+        addDeva("यूजुअली", "usually");
+        addDeva("यूज़ुअली", "usually");
+        addDeva("ट्राय", "try");
+        addDeva("ट्राई", "try");
+        addDeva("ईजी", "easy");
+        addDeva("ईज़ी", "easy");
+        addDeva("हार्ड", "hard");
+        addDeva("सेम", "same");
+        addDeva("अमेजिंग", "amazing");
+        addDeva("अमेज़िंग", "amazing");
+        addDeva("ऑसम", "awesome");
+        addDeva("थिंकिंग", "thinking");
+        addDeva("टॉकिंग", "talking");
+        addDeva("गेटिंग", "getting");
+        addDeva("एडिटिंग", "editing");
+        addDeva("टुडे", "today");
+        addDeva("टुमारो", "tomorrow");
+        addDeva("यस्टरडे", "yesterday");
+        addDeva("इंपॉर्टेंट", "important");
+        addDeva("इम्पॉर्टेंट", "important");
+        addDeva("एक्जेक्टली", "exactly");
+        addDeva("देम", "them");
+        addDeva("व्हाय", "why");
+        addDeva("व्हाइल", "while");
+        addDeva("अंटिल", "until");
+        addDeva("अनलेस", "unless");
+        addDeva("सिंस", "since");
+        addDeva("ईच", "each");
+        addDeva("एवरी", "every");
+        addDeva("बोथ", "both");
+        addDeva("मेनी", "many");
+        addDeva("मच", "much");
+        addDeva("फ्यू", "few");
+        addDeva("फ़्यू", "few");
+        addDeva("लिटिल", "little");
+        addDeva("एवरीवन", "everyone");
+        addDeva("समवन", "someone");
+        addDeva("इफ", "if");
+        addDeva("इफ़", "if");
+        addDeva("ऑल", "all");
+        addDeva("दीज", "these");
+        addDeva("दीज़", "these");
+        addDeva("दोज़", "those");
     }
 
     private static void addDeva(String deva, String english) {
@@ -1425,8 +1493,69 @@ public final class ScriptSeparatorEngine {
                     continue;
                 }
 
+                // "आईटी" -> "it" in English clause context (e.g. "I think आईटी will better")
+                // Keeps "IT" for real IT-sector nouns ("IT company", "IT sector", "IT job", etc.)
+                if ("आईटी".equals(orig)) {
+                    boolean itNounCtx = "कंपनी".equals(nextOrig) || "company".equals(next)
+                            || "सेक्टर".equals(nextOrig) || "sector".equals(next)
+                            || "इंडस्ट्री".equals(nextOrig) || "industry".equals(next)
+                            || "जॉब".equals(nextOrig) || "job".equals(next)
+                            || "टीम".equals(nextOrig) || "team".equals(next)
+                            || "सपोर्ट".equals(nextOrig) || "support".equals(next)
+                            || "फील्ड".equals(nextOrig) || "field".equals(next)
+                            || "विभाग".equals(nextOrig) || "सेल".equals(nextOrig)
+                            || "डिपार्टमेंट".equals(nextOrig) || "department".equals(next)
+                            || "इंजीनियर".equals(nextOrig) || "engineer".equals(next)
+                            || "प्रोफेशनल".equals(nextOrig) || "कोर्स".equals(nextOrig)
+                            || "हब".equals(nextOrig) || "पार्क".equals(nextOrig);
+                    if (itNounCtx) {
+                        resolvedArr[i] = "IT";
+                        continue;
+                    }
+                    boolean prevEnCheck = isAsciiEnglishWord(prev);
+                    boolean nextEnCheck = isAsciiEnglishWord(next);
+                    if ((prevEnCheck && nextEnCheck)
+                            || (!next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next))
+                            || (prevEnCheck && ("think".equals(prev) || "hope".equals(prev) || "know".equals(prev)
+                            || "feel".equals(prev) || "if".equals(prev) || "when".equals(prev)
+                            || "that".equals(prev) || "make".equals(prev) || "fix".equals(prev)
+                            || "check".equals(prev) || "try".equals(prev) || "use".equals(prev)
+                            || "test".equals(prev) || "see".equals(prev) || "is".equals(prev)
+                            || "do".equals(prev) || "did".equals(prev)))) {
+                        resolvedArr[i] = "it";
+                        continue;
+                    }
+                }
+
+                // "बीन" -> "been" strictly in English aux context (protects Hindi "बीन" instrument/beans)
+                if ("बीन".equals(orig) && ("have".equals(prev) || "has".equals(prev) || "had".equals(prev)
+                        || "never".equals(prev) || "always".equals(prev) || "already".equals(prev)
+                        || "not".equals(prev) || "also".equals(prev))) {
+                    resolvedArr[i] = "been";
+                    continue;
+                }
+
                 boolean prevEn = isAsciiEnglishWord(prev);
                 boolean nextEn = isAsciiEnglishWord(next);
+
+                // "सो" -> "so" strictly in English context (protects Hindi "सो जाओ" / "सो रहा")
+                if ("सो".equals(orig) && ((prevEn && nextEn)
+                        || (nextEn && ("much".equals(next) || "many".equals(next) || "good".equals(next)
+                        || "bad".equals(next) || "fast".equals(next) || "slow".equals(next)
+                        || "easy".equals(next) || "hard".equals(next) || "nice".equals(next)
+                        || "great".equals(next) || "cool".equals(next) || "that".equals(next)
+                        || "far".equals(next) || "long".equals(next))))) {
+                    resolvedArr[i] = "so";
+                    continue;
+                }
+
+                // "सम" -> "some" strictly in English context (protects Hindi "सम संख्या")
+                if ("सम".equals(orig) && nextEn && (prevEn || "time".equals(next) || "day".equals(next)
+                        || "people".equals(next) || "work".equals(next) || "issue".equals(next)
+                        || "problem".equals(next) || "more".equals(next) || "help".equals(next))) {
+                    resolvedArr[i] = "some";
+                    continue;
+                }
 
                 // "ओं" / "ऑन" / "ओन" -> "on" in English context (e.g. "what will happen ओं writing")
                 // Never touches Hindi religious/sanskrit phrases like "ओं नमः" or "ओं शांति".
