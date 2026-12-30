@@ -51,6 +51,7 @@ public final class VoiceTypingController {
         void onLanguageDetected(String languageTag);
         void onError(String message, boolean suggestPopupFallback);
         void onPermissionMissing();
+        default void onSilencePause() {}
     }
 
     public static final class EngineInfo {
@@ -263,6 +264,12 @@ public final class VoiceTypingController {
         }
     }
 
+    private volatile boolean fastRestartForHold = false;
+
+    public void setFastRestartForHold(boolean fast) {
+        this.fastRestartForHold = fast;
+    }
+
     public void configure(
             String locale,
             boolean continuous,
@@ -282,7 +289,7 @@ public final class VoiceTypingController {
         this.preferOffline = preferOffline;
         this.enableAutoFormatting = autoFormatting;
         this.enableAutoLangSwitch = autoLangSwitch;
-        this.silenceTimeoutMs = Math.max(1800, Math.min(6000, silenceTimeoutMs));
+        this.silenceTimeoutMs = Math.max(1800, Math.min(8000, silenceTimeoutMs));
 
         boolean isInitial = !this.configuredOnce;
         this.configuredOnce = true;
@@ -536,10 +543,10 @@ public final class VoiceTypingController {
         }
 
         // Pass long values per Android RecognizerIntent spec so modern engines honor silence tolerances
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4500L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 6000L);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, (long) silenceTimeoutMs);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                (long) Math.max(1500, silenceTimeoutMs - 1000));
+                (long) Math.max(2000, silenceTimeoutMs - 500));
 
         return intent;
     }
@@ -853,6 +860,7 @@ public final class VoiceTypingController {
             // Normal silence / pause between sentences — cancel stale session cleanly before restarting
             if (error == SpeechRecognizer.ERROR_NO_MATCH
                     || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                listener.onSilencePause();
                 if (continuousMode) {
                     if (recognizer != null) {
                         try {
@@ -861,7 +869,7 @@ public final class VoiceTypingController {
                             VaaniLogger.error("REC_CANCEL_EX", "silence-reset " + e.getMessage());
                         }
                     }
-                    scheduleRestart(320, "silence-" + error);
+                    scheduleRestart(260, "silence-" + error);
                 } else {
                     userWantsListening = false;
                     setState(VoiceState.IDLE, "no-speech-single");
@@ -954,6 +962,7 @@ public final class VoiceTypingController {
                 VaaniLogger.voice("NO_EOS", attemptId + " onResults arrived without onEndOfSpeech");
             }
 
+            fastRestartForHold = false;
             if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
                 String top = matches.get(0);
                 String prevPartial = lastSessionPartial;
@@ -973,8 +982,12 @@ public final class VoiceTypingController {
             }
 
             if (userWantsListening && continuousMode) {
-                scheduleRestart(260, "next-utterance");
+                long restartDelay = fastRestartForHold ? 120L : 240L;
+                String reason = fastRestartForHold ? "continue-held-sentence" : "next-utterance";
+                fastRestartForHold = false;
+                scheduleRestart(restartDelay, reason);
             } else {
+                fastRestartForHold = false;
                 userWantsListening = false;
                 setState(VoiceState.IDLE, "single-utterance-done");
                 listener.onStateChanged(false, "Tap mic to speak");

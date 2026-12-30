@@ -305,8 +305,16 @@ public final class VaaniPrefs {
     }
 
     public void setPauseToleranceMs(int ms) {
-        int clamped = Math.max(1800, Math.min(6000, ms));
+        int clamped = Math.max(1800, Math.min(8000, ms));
         prefs.edit().putInt(KEY_PAUSE_TOLERANCE_MS, clamped).apply();
+    }
+
+    public boolean isWaitForCompleteSentence() {
+        return prefs.getBoolean("wait_for_complete_sentence", true);
+    }
+
+    public void setWaitForCompleteSentence(boolean value) {
+        prefs.edit().putBoolean("wait_for_complete_sentence", value).apply();
     }
 
     public boolean isDiagnosticLoggingEnabled() {

@@ -453,6 +453,44 @@ public final class CoreEngineTests {
         // Boundary-safe phrase check (must NOT corrupt substrings inside larger Devanagari words)
         assertEquals("Boundary-safe phrase replacement", "भाजी मेल आई है",
                 ScriptSeparatorEngine.process("भाजी मेल आई है", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+
+        // v1.3.5 real log #383 regression: ओं -> on in English context + indirect देखते हैं avoids false ?
+        VoiceCommandProcessor.Result v134Log = VoiceCommandProcessor.processUtterance(
+                "अभी देखते हैं की इसमें कैसे लिखा जता है एंड व्हाट विल हैप्पेन ओं राइटिंग",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, empty);
+        assertEquals("v1.3.4 log #383: ओं->on and statement gets । not ?",
+                "अभी देखते हैं की इसमें कैसे लिखा जता है and what will happen on writing।",
+                v134Log.text);
+
+        // Short English ASR-Devanagari safety checks (must never break pure Hindi/Sanskrit)
+        assertEquals("Hindi ओं नमः preserved", "ओं नमः शिवाय",
+                ScriptSeparatorEngine.process("ओं नमः शिवाय", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Hindi इस ओर preserved", "इस ओर आओ",
+                ScriptSeparatorEngine.process("इस ओर आओ", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Hindi इन लोगों preserved", "इन लोगों को बताओ",
+                ScriptSeparatorEngine.process("इन लोगों को बताओ", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Sandwich English chain", "tell me to check on writing",
+                ScriptSeparatorEngine.process("टेल मी टू चेक ओं राइटिंग", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("Turn off data", "turn off data",
+                ScriptSeparatorEngine.process("टर्न ऑफ डाटा", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+        assertEquals("English 'or' between English words", "yes or no",
+                ScriptSeparatorEngine.process("यस ओर नो", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+
+        // v1.3.5 full-sentence hold buffer checks
+        DictationSessionBuffer holdBuf = new DictationSessionBuffer();
+        String part1 = holdBuf.appendPendingChunk("वैसे हैकर सब का डाटा चुराते हैं लेकिन");
+        assertTrue("Incomplete ending 'लेकिन' must be held", DictationSessionBuffer.shouldHoldChunk(part1));
+        assertTrue("Preview merges held + live partial",
+                holdBuf.previewWithPartial("लेकिन वे बच जाते हैं").equals("वैसे हैकर सब का डाटा चुराते हैं लेकिन वे बच जाते हैं"));
+        String part2 = holdBuf.appendPendingChunk("लेकिन वे बच जाते हैं");
+        assertTrue("Completed continuation must NOT be held", !DictationSessionBuffer.shouldHoldChunk(part2));
+        assertEquals("Merged full sentence without duplicate 'लेकिन'",
+                "वैसे हैकर सब का डाटा चुराते हैं लेकिन वे बच जाते हैं",
+                holdBuf.consumePending());
+        assertTrue("Unclosed conditional 'अगर मैं हिंदी' must be held",
+                DictationSessionBuffer.shouldHoldChunk("चलिए क्या इसमें सही तरीके से typing होती है और अगर मैं हिंदी"));
+        assertTrue("Explicit purna viram must NOT be held",
+                !DictationSessionBuffer.shouldHoldChunk("अगर मैं हिंदी।"));
     }
 
     private static void testMultiScriptMixedVoiceSeparation() {

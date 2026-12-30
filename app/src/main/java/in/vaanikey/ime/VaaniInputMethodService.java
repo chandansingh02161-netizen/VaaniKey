@@ -122,6 +122,8 @@ public class VaaniInputMethodService extends InputMethodService {
     private long lastSpaceTapMs = 0L;
 
     private Runnable backspaceRepeatRunnable;
+    private static final long PENDING_FLUSH_TIMEOUT_MS = 4500L;
+    private final Runnable pendingFlushRunnable = () -> flushPendingSentence("hold-timeout");
 
     @Override
     public void onCreate() {
@@ -234,7 +236,7 @@ public class VaaniInputMethodService extends InputMethodService {
                 long totalWait = enqueuedMs > 0L ? Math.max(0L, System.currentTimeMillis() - enqueuedMs) : -1L;
                 VaaniLogger.popup("FLUSH_RUN", popupId + " hasIC=" + hasIc + " totalWait=" + totalWait + "ms "
                         + VaaniLogger.describeText(formatted, isPasswordField));
-                handleFinalVoiceResult(formatted, raw != null ? raw : formatted);
+                handleFinalVoiceResult(formatted, raw != null ? raw : formatted, true);
             }, 120);
         }
     }
@@ -1207,6 +1209,7 @@ public class VaaniInputMethodService extends InputMethodService {
     }
 
     private void startVoiceIfAllowed() {
+        handler.removeCallbacks(pendingFlushRunnable);
         dictationBuffer.resetSession();
         composingActive = false;
         composingLeadingSpace = false;
@@ -1607,8 +1610,23 @@ public class VaaniInputMethodService extends InputMethodService {
                 TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
     }
 
+    private void flushPendingSentence(String reason) {
+        handler.removeCallbacks(pendingFlushRunnable);
+        if (!dictationBuffer.hasPending()) return;
+        String pending = dictationBuffer.consumePending();
+        if (pending == null || pending.trim().isEmpty()) return;
+        VaaniLogger.voice("HOLD_FLUSH", "reason=" + reason + " " + VaaniLogger.describeText(pending, isPasswordField));
+        handleFinalVoiceResult(pending, pending, true);
+    }
+
     private void handleFinalVoiceResult(String formattedText, String rawText) {
+        handleFinalVoiceResult(formattedText, rawText, false);
+    }
+
+    private void handleFinalVoiceResult(String formattedText, String rawText, boolean forceCommit) {
         if (isPasswordField) {
+            handler.removeCallbacks(pendingFlushRunnable);
+            dictationBuffer.consumePending();
             clearComposingPreview();
             return;
         }
@@ -1626,13 +1644,64 @@ public class VaaniInputMethodService extends InputMethodService {
                 false,
                 customDict);
 
+        boolean isCommand = rawCheck.action != VoiceCommandProcessor.Action.COMMIT_TEXT
+                && rawCheck.action != VoiceCommandProcessor.Action.NONE;
+
+        String textToProcess = formattedText;
+        if (!isCommand) {
+            boolean waitFull = prefs.isWaitForCompleteSentence() && prefs.isContinuousVoice();
+            if (waitFull && !forceCommit) {
+                String mergedRaw = dictationBuffer.appendPendingChunk(formattedText);
+                if (mergedRaw.isEmpty()) {
+                    VaaniLogger.text("DEDUP_DROP", "Duplicate held chunk dropped: "
+                            + VaaniLogger.describeText(formattedText, isPasswordField));
+                    clearComposingPreview();
+                    return;
+                }
+                if (DictationSessionBuffer.shouldHoldChunk(mergedRaw)) {
+                    voiceController.setFastRestartForHold(true);
+                    handler.removeCallbacks(pendingFlushRunnable);
+                    handler.postDelayed(pendingFlushRunnable, PENDING_FLUSH_TIMEOUT_MS);
+                    String preview = ScriptSeparatorEngine.process(
+                            mergedRaw,
+                            prefs.getActiveLanguage(),
+                            prefs.getScriptMode(),
+                            customDict,
+                            prefs.isUsePurnaViram());
+                    VaaniLogger.voice("HOLD", "waiting for full sentence "
+                            + VaaniLogger.describeText(mergedRaw, isPasswordField));
+                    if (voicePreviewText != null) {
+                        voicePreviewText.setText("⏳ " + preview + " …");
+                    }
+                    showLiveComposingPreview(preview);
+                    return;
+                }
+                // Sentence looks complete — consume the entire merged utterance and process as one!
+                handler.removeCallbacks(pendingFlushRunnable);
+                textToProcess = dictationBuffer.consumePending();
+            } else if (dictationBuffer.hasPending()) {
+                // Force commit (e.g. stop/silence/popup): merge with any held sentence so nothing is lost
+                handler.removeCallbacks(pendingFlushRunnable);
+                textToProcess = dictationBuffer.appendPendingChunk(formattedText);
+                dictationBuffer.consumePending();
+            }
+        } else {
+            // Standalone voice command arrived
+            if (rawCheck.action == VoiceCommandProcessor.Action.CLEAR_ALL) {
+                handler.removeCallbacks(pendingFlushRunnable);
+                dictationBuffer.resetSession();
+            } else if (rawCheck.action != VoiceCommandProcessor.Action.UNDO
+                    && rawCheck.action != VoiceCommandProcessor.Action.DELETE_LAST_WORD) {
+                flushPendingSentence("before-cmd-" + rawCheck.action.name());
+            }
+        }
+
         VoiceCommandProcessor.Result res;
-        if (rawCheck.action != VoiceCommandProcessor.Action.COMMIT_TEXT
-                && rawCheck.action != VoiceCommandProcessor.Action.NONE) {
+        if (isCommand) {
             res = rawCheck;
         } else {
             res = VoiceCommandProcessor.processUtterance(
-                    formattedText,
+                    textToProcess,
                     prefs.getActiveLanguage(),
                     prefs.getScriptMode(),
                     prefs.isVoiceCommandsEnabled(),
@@ -1647,7 +1716,7 @@ public class VaaniInputMethodService extends InputMethodService {
             VaaniLogger.text(res.action == VoiceCommandProcessor.Action.NONE ? "VOICE_NONE" : "CMD",
                     "action=" + res.action.name()
                             + " lang=" + prefs.getActiveLanguage()
-                            + " input=" + VaaniLogger.describeText(formattedText, isPasswordField));
+                            + " input=" + VaaniLogger.describeText(textToProcess, isPasswordField));
         }
 
         switch (res.action) {
@@ -1655,7 +1724,8 @@ public class VaaniInputMethodService extends InputMethodService {
                 String deduped = dictationBuffer.deduplicateAndRecord(res.text);
                 VaaniLogger.text("PIPELINE", "lang=" + prefs.getActiveLanguage()
                         + " mode=" + prefs.getScriptMode().name()
-                        + " raw=" + VaaniLogger.describeText(formattedText, isPasswordField)
+                        + " force=" + forceCommit
+                        + " raw=" + VaaniLogger.describeText(textToProcess, isPasswordField)
                         + " proc=" + VaaniLogger.describeText(res.text, isPasswordField)
                         + " dedup=" + VaaniLogger.describeText(deduped, isPasswordField));
                 if (!deduped.isEmpty()) {
@@ -1726,9 +1796,17 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onStateChanged(boolean listening, String statusMessage) {
+            if (!listening) {
+                flushPendingSentence("state-idle");
+            }
             updateVoicePanelVisualState(listening, statusMessage);
             // Update mic button in-place so TalkBack focus is NOT lost mid-dictation
             updateMicButtonOnly();
+        }
+
+        @Override
+        public void onSilencePause() {
+            flushPendingSentence("silence-pause");
         }
 
         @Override
@@ -1740,16 +1818,18 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onPartialResult(String partialText) {
+            handler.removeCallbacks(pendingFlushRunnable);
             lastPartialText = partialText;
             dictationBuffer.updatePartial(partialText);
+            String combined = dictationBuffer.previewWithPartial(partialText);
             String preview = ScriptSeparatorEngine.process(
-                    partialText,
+                    combined,
                     prefs.getActiveLanguage(),
                     prefs.getScriptMode(),
                     prefs.getCustomDictionary(),
                     prefs.isUsePurnaViram());
             if (voicePreviewText != null) {
-                voicePreviewText.setText(preview);
+                voicePreviewText.setText(dictationBuffer.hasPending() ? ("⏳ " + preview) : preview);
             }
             // Write live preview straight into target app via composing span (TalkBack-safe)
             showLiveComposingPreview(preview);
@@ -1757,14 +1837,17 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onRescuePartial(String partialText) {
-            if (partialText == null || partialText.trim().isEmpty()) return;
+            if (partialText == null || partialText.trim().isEmpty()) {
+                flushPendingSentence("rescue-empty");
+                return;
+            }
             VaaniLogger.voice("RESCUE_DISPATCH", VaaniLogger.describeText(partialText, isPasswordField));
-            handleFinalVoiceResult(partialText, partialText);
+            handleFinalVoiceResult(partialText, partialText, true);
         }
 
         @Override
         public void onFinalResult(String formattedText, String rawText) {
-            handleFinalVoiceResult(formattedText, rawText);
+            handleFinalVoiceResult(formattedText, rawText, false);
         }
 
         @Override
@@ -1780,6 +1863,7 @@ public class VaaniInputMethodService extends InputMethodService {
         @Override
         public void onError(String message, boolean suggestPopupFallback) {
             VaaniLogger.error("VOICE_UI_ERR", "popupFallback=" + suggestPopupFallback + " msg=" + message);
+            flushPendingSentence("error");
             clearComposingPreview();
             feedback.vibrateError(prefs.isHapticEnabled());
             feedback.playErrorCue(prefs.isSoundCuesEnabled());
@@ -1796,6 +1880,8 @@ public class VaaniInputMethodService extends InputMethodService {
         @Override
         public void onPermissionMissing() {
             VaaniLogger.error("VOICE_UI_PERM", "Microphone permission missing; opening setup");
+            handler.removeCallbacks(pendingFlushRunnable);
+            dictationBuffer.resetSession();
             clearComposingPreview();
             updateVoicePanelVisualState(false, "Microphone permission required. Opening VaaniKey setup…");
             updateMicButtonOnly();

@@ -77,6 +77,47 @@ public final class ScriptSeparatorEngine {
             "में", "पर", "तक", "से", "of", "ऑफ", "ऑफ़"
     ));
 
+    // Context neighbor sets for short English ASR-Devanagari prepositions/pronouns
+    private static final Set<String> ON_PREV_EN = new HashSet<>(Arrays.asList(
+            "turn", "switch", "power", "log", "sign", "go", "going", "work", "working",
+            "happen", "happens", "happened", "happening", "click", "tap", "press", "hold",
+            "keep", "carry", "move", "pass", "put", "come", "get", "write", "writing",
+            "typing", "type", "based", "depend", "depends", "focus", "running", "stay",
+            "live", "switch", "turning", "later", "call", "turn"
+    ));
+
+    private static final Set<String> ON_NEXT_EN = new HashSet<>(Arrays.asList(
+            "writing", "typing", "screen", "time", "top", "it", "this", "that", "my",
+            "your", "our", "the", "a", "an", "android", "phone", "google", "whatsapp",
+            "youtube", "wi-fi", "wifi", "bluetooth", "mobile", "device", "app", "call",
+            "talkback", "keyboard", "settings", "button", "click", "tap", "hold", "line"
+    ));
+
+    private static final Set<String> OFF_PREV_EN = new HashSet<>(Arrays.asList(
+            "turn", "switch", "power", "log", "sign", "shut", "cut", "take", "drop",
+            "show", "pay", "kick", "put", "set", "fall", "go", "keep", "back", "break",
+            "call", "check", "get", "hands", "days", "day", "percent", "screen", "data"
+    ));
+
+    private static final Set<String> ME_PREV_EN = new HashSet<>(Arrays.asList(
+            "tell", "call", "send", "help", "show", "give", "ask", "let", "for", "with",
+            "to", "on", "at", "by", "from", "about", "like", "love", "leave", "find",
+            "text", "message", "ping", "inform", "remind", "update", "guide", "thank"
+    ));
+
+    private static boolean isAsciiEnglishWord(String s) {
+        if (s == null || s.isEmpty()) return false;
+        boolean hasLetter = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '\u0900' && c <= '\u0D7F') return false;
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                hasLetter = true;
+            }
+        }
+        return hasLetter;
+    }
+
     static {
         // Multi-word brand & technical phrases
         PHRASE_MAP.put("टॉक बैक", "TalkBack");
@@ -1331,53 +1372,134 @@ public final class ScriptSeparatorEngine {
         }
 
         // Pass 2: Context-aware disambiguation for common Hindi/English homophones
-        for (int i = 0; i < tokens.length; i++) {
-            String orig = origCoreArr[i];
-            if (orig.isEmpty()) continue;
-            if (customDictionary != null && customDictionary.containsKey(orig)) continue;
+        // Run 2 quick sweeps so chains like "विल हैप्पेन ओं राइटिंग" or "टेल मी टू गो" resolve cleanly.
+        for (int sweep = 0; sweep < 2; sweep++) {
+            for (int i = 0; i < tokens.length; i++) {
+                String orig = origCoreArr[i];
+                if (orig.isEmpty()) continue;
+                if (customDictionary != null && customDictionary.containsKey(orig)) continue;
 
-            String prev = (i > 0) ? resolvedArr[i - 1].toLowerCase(Locale.ROOT) : "";
-            String prevOrig = (i > 0) ? origCoreArr[i - 1] : "";
-            String next = (i + 1 < tokens.length) ? resolvedArr[i + 1].toLowerCase(Locale.ROOT) : "";
+                String prev = (i > 0) ? resolvedArr[i - 1].toLowerCase(Locale.ROOT) : "";
+                String prevOrig = (i > 0) ? origCoreArr[i - 1] : "";
+                String next = (i + 1 < tokens.length) ? resolvedArr[i + 1].toLowerCase(Locale.ROOT) : "";
+                String nextOrig = (i + 1 < tokens.length) ? origCoreArr[i + 1] : "";
 
-            // "एंड" / "ऐंड": overwhelmingly "and" in Hinglish; "end" only in clear end-contexts
-            if ("एंड".equals(orig) || "ऐंड".equals(orig)) {
-                boolean prevEndCtx = END_PREV_CONTEXT.contains(prev) || END_PREV_CONTEXT.contains(prevOrig);
-                boolean nextEndCtx = END_NEXT_CONTEXT.contains(next);
-                boolean hindiPossessiveEnd = ("के".equals(prevOrig) || "का".equals(prevOrig) || "की".equals(prevOrig))
-                        && nextEndCtx;
-                if (prevEndCtx || hindiPossessiveEnd
-                        || "करो".equals(next) || "करना".equals(next) || "किया".equals(next)
-                        || "हो".equals(next) || "होता".equals(next) || "होती".equals(next)
-                        || "होगा".equals(next) || "गया".equals(next) || "गई".equals(next)
-                        || "डेट".equals(next) || "date".equals(next)
-                        || "टाइम".equals(next) || "time".equals(next)
-                        || "पॉइंट".equals(next) || "point".equals(next)) {
-                    resolvedArr[i] = "end";
-                } else {
-                    resolvedArr[i] = "and";
+                // "एंड" / "ऐंड": overwhelmingly "and" in Hinglish; "end" only in clear end-contexts
+                if ("एंड".equals(orig) || "ऐंड".equals(orig)) {
+                    boolean prevEndCtx = END_PREV_CONTEXT.contains(prev) || END_PREV_CONTEXT.contains(prevOrig);
+                    boolean nextEndCtx = END_NEXT_CONTEXT.contains(next);
+                    boolean hindiPossessiveEnd = ("के".equals(prevOrig) || "का".equals(prevOrig) || "की".equals(prevOrig))
+                            && nextEndCtx;
+                    if (prevEndCtx || hindiPossessiveEnd
+                            || "करो".equals(next) || "करना".equals(next) || "किया".equals(next)
+                            || "हो".equals(next) || "होता".equals(next) || "होती".equals(next)
+                            || "होगा".equals(next) || "गया".equals(next) || "गई".equals(next)
+                            || "डेट".equals(next) || "date".equals(next)
+                            || "टाइम".equals(next) || "time".equals(next)
+                            || "पॉइंट".equals(next) || "point".equals(next)) {
+                        resolvedArr[i] = "end";
+                    } else {
+                        resolvedArr[i] = "and";
+                    }
+                    continue;
                 }
-                continue;
-            }
 
-            // "आई" (Hindi "came" / Marathi "mother" vs English "I")
-            if ("आई".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
-                resolvedArr[i] = "I";
-                continue;
-            }
-            // "दे" (Hindi "give" vs English "they")
-            if ("दे".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
-                resolvedArr[i] = "they";
-                continue;
-            }
-            // "वी" (English "we" before English aux/verb)
-            if ("वी".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
-                resolvedArr[i] = "we";
-                continue;
-            }
-            // "शी" (English "she" before English aux/verb)
-            if ("शी".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
-                resolvedArr[i] = "she";
+                // "आई" (Hindi "came" / Marathi "mother" vs English "I")
+                if ("आई".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
+                    resolvedArr[i] = "I";
+                    continue;
+                }
+                // "दे" (Hindi "give" vs English "they")
+                if ("दे".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
+                    resolvedArr[i] = "they";
+                    continue;
+                }
+                // "वी" (English "we" before English aux/verb)
+                if ("वी".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
+                    resolvedArr[i] = "we";
+                    continue;
+                }
+                // "शी" (English "she" before English aux/verb)
+                if ("शी".equals(orig) && !next.isEmpty() && ENGLISH_PRONOUN_FOLLOWERS.contains(next)) {
+                    resolvedArr[i] = "she";
+                    continue;
+                }
+
+                boolean prevEn = isAsciiEnglishWord(prev);
+                boolean nextEn = isAsciiEnglishWord(next);
+
+                // "ओं" / "ऑन" / "ओन" -> "on" in English context (e.g. "what will happen ओं writing")
+                // Never touches Hindi religious/sanskrit phrases like "ओं नमः" or "ओं शांति".
+                if (("ओं".equals(orig) || "ऑन".equals(orig) || "ओन".equals(orig))
+                        && !"नमः".equals(nextOrig) && !"शांति".equals(nextOrig) && !"स्वाहा".equals(nextOrig)) {
+                    if ((prevEn && nextEn)
+                            || (prevEn && ON_PREV_EN.contains(prev))
+                            || (nextEn && ON_NEXT_EN.contains(next))) {
+                        resolvedArr[i] = "on";
+                        continue;
+                    }
+                }
+
+                // "ऑफ" / "ऑफ़" -> "off" after phrasal verbs, or "of" strictly between two English words
+                if ("ऑफ".equals(orig) || "ऑफ़".equals(orig)) {
+                    if (prevEn && OFF_PREV_EN.contains(prev)) {
+                        resolvedArr[i] = "off";
+                        continue;
+                    }
+                    if (prevEn && nextEn) {
+                        resolvedArr[i] = "of";
+                        continue;
+                    }
+                }
+
+                // "मी" -> "me" after English verbs/prepositions (e.g. "tell me", "help me", "with me")
+                if ("मी".equals(orig) && prevEn && ME_PREV_EN.contains(prev)) {
+                    resolvedArr[i] = "me";
+                    continue;
+                }
+
+                // "यू" -> "you" when adjacent to clear English words
+                if ("यू".equals(orig) && (prevEn && nextEn
+                        || (prevEn && ME_PREV_EN.contains(prev))
+                        || (nextEn && ENGLISH_PRONOUN_FOLLOWERS.contains(next)))) {
+                    resolvedArr[i] = "you";
+                    continue;
+                }
+
+                // "ओर" + "नो" / "यस ओर नो" edge case before strict sandwich check
+                if ("ओर".equals(orig) && prevEn && ("नो".equals(nextOrig) || "no".equals(next))) {
+                    resolvedArr[i] = "or";
+                    continue;
+                }
+                if ("नो".equals(orig) && prevEn && ("or".equals(prev) || "say".equals(prev) || "said".equals(prev)
+                        || "with".equals(prev) || "for".equals(prev) || "have".equals(prev) || "has".equals(prev)
+                        || "means".equals(prev) || "mean".equals(prev) || "got".equals(prev) || "if".equals(prev))) {
+                    resolvedArr[i] = "no";
+                    continue;
+                }
+
+                // Strict sandwich rule (BOTH neighbors must be English) so pure Hindi words are 100% safe!
+                if (prevEn && nextEn) {
+                    if ("टू".equals(orig) || "टु".equals(orig)) {
+                        resolvedArr[i] = "to";
+                    } else if ("इन".equals(orig)) {
+                        resolvedArr[i] = "in";
+                    } else if ("एट".equals(orig) || "ऐट".equals(orig)) {
+                        resolvedArr[i] = "at";
+                    } else if ("ए".equals(orig)) {
+                        resolvedArr[i] = "a";
+                    } else if ("बाय".equals(orig)) {
+                        resolvedArr[i] = "by";
+                    } else if ("इज़".equals(orig) || "इज".equals(orig)) {
+                        resolvedArr[i] = "is";
+                    } else if ("आर".equals(orig)) {
+                        resolvedArr[i] = "are";
+                    } else if ("ओर".equals(orig)) {
+                        resolvedArr[i] = "or";
+                    } else if ("नो".equals(orig)) {
+                        resolvedArr[i] = "no";
+                    }
+                }
             }
         }
 

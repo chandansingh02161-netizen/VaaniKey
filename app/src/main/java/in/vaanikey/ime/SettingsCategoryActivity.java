@@ -511,8 +511,13 @@ public class SettingsCategoryActivity extends Activity {
                 prefs.isContinuousVoice(), prefs::setContinuousVoice));
         inputCard.addView(SettingsUi.fullDivider(this));
         inputCard.addView(SettingsUi.switchRow(this,
+                "Wait for complete sentence before typing",
+                "Holds incomplete mid-sentence chunks (e.g. 'लेकिन', 'अगर…') and processes the full sentence together",
+                prefs.isWaitForCompleteSentence(), prefs::setWaitForCompleteSentence));
+        inputCard.addView(SettingsUi.divider(this));
+        inputCard.addView(SettingsUi.switchRow(this,
                 "Live dictation text inside app",
-                "Shows words live while speaking so long sentences don't vanish",
+                "Shows draft composing text while speaking (turn off to type only finalized sentences)",
                 prefs.isLiveComposingInApp(), prefs::setLiveComposingInApp));
         inputCard.addView(SettingsUi.fullDivider(this));
         inputCard.addView(SettingsUi.switchRow(this,
@@ -541,8 +546,8 @@ public class SettingsCategoryActivity extends Activity {
 
         RadioGroup pauseGroup = new RadioGroup(this);
         pauseGroup.setPadding(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), SettingsUi.dp(this, 8));
-        int[] pauseVals = {2200, 3500, 5500};
-        String[] pauseLabels = {"Short (2.2s)", "Normal (3.5s — Recommended)", "Long (5.5s)"};
+        int[] pauseVals = {2200, 3500, 5500, 7500};
+        String[] pauseLabels = {"Short (2.2s)", "Normal (3.5s — Recommended)", "Long (5.5s)", "Very Long (7.5s)"};
         int curPause = prefs.getPauseToleranceMs();
         boolean matched = false;
         for (int i = 0; i < pauseVals.length; i++) {
