@@ -68,6 +68,20 @@
             android:parentActivityName=".MainActivity"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- Gboard-style Languages Management & Add Keyboard Screens -->
+        <activity
+            android:name=".LanguagesActivity"
+            android:exported="false"
+            android:label="Languages"
+            android:parentActivityName=".MainActivity" />
+
+        <activity
+            android:name=".AddLanguageActivity"
+            android:exported="false"
+            android:label="Add keyboard"
+            android:parentActivityName=".LanguagesActivity"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Transparent Foreground Popup Mic Fallback (works on all OEM ROMs) -->
         <activity
             android:name=".VoiceCaptureActivity"

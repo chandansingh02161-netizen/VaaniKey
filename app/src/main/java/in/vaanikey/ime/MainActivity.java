@@ -49,6 +49,7 @@ public class MainActivity extends Activity {
     private SettingsUi.NavRow languagesRow;
     private SettingsUi.NavRow preferencesRow;
     private SettingsUi.NavRow themeRow;
+    private SettingsUi.NavRow textCorrectionRow;
     private SettingsUi.NavRow voiceRow;
     private SettingsUi.NavRow dictionaryRow;
     private SettingsUi.NavRow accessibilityRow;
@@ -90,34 +91,34 @@ public class MainActivity extends Activity {
     }
 
     private void buildUi() {
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
         LinearLayout shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setBackgroundColor(SettingsUi.BG_PAGE);
+        shell.setBackgroundColor(t.pageBg);
 
-        // Clean Gboard-style top header bar
+        // Clean Material You Gboard-style header bar
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.WHITE);
-        topBar.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 14),
-                SettingsUi.dp(this, 16), SettingsUi.dp(this, 14));
-        topBar.setElevation(SettingsUi.dp(this, 1));
+        topBar.setBackgroundColor(t.pageBg);
+        topBar.setPadding(SettingsUi.dp(this, 20), SettingsUi.dp(this, 18),
+                SettingsUi.dp(this, 16), SettingsUi.dp(this, 12));
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
 
         TextView appTitle = new TextView(this);
         appTitle.setText("VaaniKey");
-        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        appTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        appTitle.setTextColor(SettingsUi.TEXT_PRIMARY);
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        appTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        appTitle.setTextColor(t.textPrimary);
         SettingsUi.setHeading(appTitle);
         titleCol.addView(appTitle);
 
         TextView appSub = new TextView(this);
-        appSub.setText("Multilingual accessible voice keyboard");
-        appSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        appSub.setTextColor(SettingsUi.TEXT_SECONDARY);
+        appSub.setText("Accessible multilingual voice keyboard");
+        appSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        appSub.setTextColor(t.textSecondary);
         titleCol.addView(appSub);
 
         topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -125,27 +126,27 @@ public class MainActivity extends Activity {
         TextView versionBadge = new TextView(this);
         versionBadge.setText("v" + AppUpdater.getCurrentVersionName(this));
         versionBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        versionBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        versionBadge.setTextColor(SettingsUi.ACCENT);
-        versionBadge.setBackground(SettingsUi.roundedBox(this, SettingsUi.ACCENT_SOFT, SettingsUi.BORDER_CARD, 14, 1));
-        versionBadge.setPadding(SettingsUi.dp(this, 10), SettingsUi.dp(this, 4),
-                SettingsUi.dp(this, 10), SettingsUi.dp(this, 4));
+        versionBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        versionBadge.setTextColor(t.onAccentContainer);
+        versionBadge.setBackground(SettingsUi.roundedBox(this, t.accentContainer, Color.TRANSPARENT, 16, 0));
+        versionBadge.setPadding(SettingsUi.dp(this, 12), SettingsUi.dp(this, 5),
+                SettingsUi.dp(this, 12), SettingsUi.dp(this, 5));
         topBar.addView(versionBadge);
 
         shell.addView(topBar, SettingsUi.matchWrap());
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(SettingsUi.BG_PAGE);
+        scroll.setBackgroundColor(t.pageBg);
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 28));
+        content.setPadding(0, SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 28));
 
         // Smart compact Setup Banner
         setupBannerCard = SettingsUi.contentCard(this);
         setupHeadline = new TextView(this);
         setupHeadline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        setupHeadline.setTypeface(Typeface.DEFAULT_BOLD);
+        setupHeadline.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         SettingsUi.setHeading(setupHeadline);
         setupBannerCard.addView(setupHeadline);
 
@@ -181,12 +182,12 @@ public class MainActivity extends Activity {
         setupBannerCard.addView(setupStepsContainer);
         content.addView(setupBannerCard, SettingsUi.cardMargins(this));
 
-        // ─── Section 1: Settings (Gboard order) ─────────────────────────────
+        // ─── Section 1: Settings (exact Gboard category order) ──────────────
         content.addView(SettingsUi.groupHeader(this, "Settings"));
         LinearLayout settingsGroup = SettingsUi.groupCard(this);
 
         languagesRow = SettingsUi.navRow(this, "अ", "Languages", "",
-                v -> openCategory(SettingsCategoryActivity.CAT_LANGUAGES));
+                v -> startActivity(new Intent(this, LanguagesActivity.class)));
         settingsGroup.addView(languagesRow.root);
         settingsGroup.addView(SettingsUi.divider(this));
 
@@ -198,6 +199,11 @@ public class MainActivity extends Activity {
         themeRow = SettingsUi.navRow(this, "◐", "Theme", "",
                 v -> openCategory(SettingsCategoryActivity.CAT_THEME));
         settingsGroup.addView(themeRow.root);
+        settingsGroup.addView(SettingsUi.divider(this));
+
+        textCorrectionRow = SettingsUi.navRow(this, "✓", "Text correction", "",
+                v -> openCategory(SettingsCategoryActivity.CAT_TEXT_CORRECTION));
+        settingsGroup.addView(textCorrectionRow.root);
         settingsGroup.addView(SettingsUi.divider(this));
 
         voiceRow = SettingsUi.navRow(this, "🎙", "Voice typing", "",
@@ -217,11 +223,11 @@ public class MainActivity extends Activity {
         content.addView(settingsGroup, SettingsUi.cardMargins(this));
 
         // ─── Section 2: Tools & Diagnostics ─────────────────────────────────
-        content.addView(SettingsUi.groupHeader(this, "Tools & testing"));
+        content.addView(SettingsUi.groupHeader(this, "Tools & diagnostics"));
         LinearLayout toolsGroup = SettingsUi.groupCard(this);
 
         testRow = SettingsUi.navRow(this, "⌨", "Test keyboard",
-                "Try typing, voice input, and script separation",
+                "Try typing, voice input, and multi-script separation",
                 v -> openCategory(SettingsCategoryActivity.CAT_TEST_PAD));
         toolsGroup.addView(testRow.root);
         toolsGroup.addView(SettingsUi.divider(this));
@@ -266,6 +272,7 @@ public class MainActivity extends Activity {
     }
 
     private void refreshSetupBanner() {
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
         boolean micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
         boolean imeEnabled = isVaaniKeyEnabled();
@@ -273,17 +280,17 @@ public class MainActivity extends Activity {
 
         if (micGranted && imeEnabled && imeSelected) {
             setupBannerCard.setBackground(SettingsUi.roundedBox(
-                    this, SettingsUi.OK_BG, SettingsUi.OK_BORDER, 14, 1));
+                    this, t.okBg, t.okBorder, 20, 1));
             setupHeadline.setText("VaaniKey is ready ✓  •  Active keyboard & microphone enabled");
-            setupHeadline.setTextColor(SettingsUi.OK_GREEN);
+            setupHeadline.setTextColor(t.okText);
             setupStepsContainer.setVisibility(View.GONE);
             return;
         }
 
         setupBannerCard.setBackground(SettingsUi.roundedBox(
-                this, SettingsUi.WARN_BG, SettingsUi.WARN_BORDER, 14, 1));
+                this, t.warnBg, t.warnBorder, 20, 1));
         setupHeadline.setText("Finish setup (3 quick steps)");
-        setupHeadline.setTextColor(SettingsUi.WARN_AMBER);
+        setupHeadline.setTextColor(t.warnText);
         setupStepsContainer.setVisibility(View.VISIBLE);
 
         setBadge(micStatusBadge, micGranted,
@@ -304,15 +311,15 @@ public class MainActivity extends Activity {
         // Languages summary
         List<String> enabled = prefs.getEnabledLanguages();
         StringBuilder langNames = new StringBuilder();
-        for (int i = 0; i < enabled.size(); i++) {
+        int maxShown = Math.min(3, enabled.size());
+        for (int i = 0; i < maxShown; i++) {
             if (i > 0) langNames.append(", ");
             langNames.append(LanguageProfile.getById(enabled.get(i)).nativeName);
         }
-        String modeShort = prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.MIXED
-                ? "Mixed script"
-                : (prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.PURE_NATIVE
-                ? "Pure native" : "English only");
-        languagesRow.setSummary(langNames + "  •  " + modeShort);
+        if (enabled.size() > 3) {
+            langNames.append(" +").append(enabled.size() - 3);
+        }
+        languagesRow.setSummary(langNames + "  •  " + LanguageProfile.getAll().size() + " available");
 
         // Preferences summary
         String heightName = prefs.getKeyHeightDp() <= 46 ? "Compact"
@@ -320,26 +327,39 @@ public class MainActivity extends Activity {
                 : (prefs.getKeyHeightDp() <= 60 ? "Large" : "XL"));
         preferencesRow.setSummary("Keys: " + heightName
                 + (prefs.isShowNumberRow() ? " • Number row" : "")
-                + (prefs.isHapticEnabled() ? " • Haptic" : ""));
+                + (prefs.isSoundOnKeypress() ? " • Sound" : "")
+                + (prefs.isHapticEnabled() ? " • Vibration" : ""));
 
         // Theme summary
         String theme = prefs.getThemeName();
-        String themeLabel = "DARK".equalsIgnoreCase(theme) ? "Dark (OLED)"
-                : ("HIGH_CONTRAST".equalsIgnoreCase(theme) ? "High-Contrast (Yellow on Black)" : "Light");
-        themeRow.setSummary(themeLabel);
+        String themeLabel = "SYSTEM_DYNAMIC".equalsIgnoreCase(theme) ? "Material You (Dynamic)"
+                : ("DARK".equalsIgnoreCase(theme) ? "Dark (OLED)"
+                : ("HIGH_CONTRAST".equalsIgnoreCase(theme) ? "High-Contrast (Yellow on Black)" : "Light"));
+        themeRow.setSummary(themeLabel + (prefs.isShowKeyBorders() ? " • Key borders" : " • Borderless"));
+
+        // Text correction summary
+        textCorrectionRow.setSummary(
+                (prefs.isAutoPunctuation() ? "Auto-punct" : "Manual punct")
+                + (prefs.isDoubleSpacePeriod() ? " • Double-space ." : "")
+                + (prefs.isCleanFillers() ? " • Clean fillers" : ""));
 
         // Voice typing summary
-        String engine = prefs.getSpeechEngineComponent().isEmpty() ? "System default" : "Custom engine";
-        String pauseSec = String.format(java.util.Locale.ROOT, "%.1fs pause", prefs.getPauseToleranceMs() / 1000f);
-        voiceRow.setSummary(engine
-                + " • " + (prefs.isContinuousVoice() ? "Continuous" : "Single tap")
-                + " • " + pauseSec
-                + (prefs.isPreferOffline() ? " • Offline" : ""));
+        if (!prefs.isUseVoiceTyping()) {
+            voiceRow.setSummary("Off");
+        } else {
+            String engine = prefs.getSpeechEngineComponent().isEmpty() ? "System default" : "Custom engine";
+            String pauseSec = String.format(java.util.Locale.ROOT, "%.1fs pause", prefs.getPauseToleranceMs() / 1000f);
+            voiceRow.setSummary(engine
+                    + " • " + (prefs.isContinuousVoice() ? "Continuous" : "Single tap")
+                    + " • " + pauseSec
+                    + (prefs.isPreferOffline() ? " • Offline" : ""));
+        }
 
         // Dictionary summary
         int customCount = prefs.getCustomDictionary().size();
         dictionaryRow.setSummary(customCount + " custom • "
-                + ScriptSeparatorEngine.getBuiltInDictionarySize() + "+ built-in");
+                + ScriptSeparatorEngine.getTotalBuiltInDictionarySize() + " built-in ("
+                + MultiScriptDictionaries.getSupportedScriptCount() + " scripts)");
 
         // Accessibility summary
         accessibilityRow.setSummary((prefs.isSilenceTalkBackDuringMic() ? "Silence during mic" : "TalkBack normal")
@@ -374,11 +394,14 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("VaaniKey (वाणी की)")
                 .setMessage("Version: v" + curVer + " (build " + curCode + ")\n\n"
-                        + "• TalkBack-accessible multilingual voice keyboard\n"
-                        + "• 11 Indian & English layouts + Mixed Script separation\n"
+                        + "• Material You & TalkBack-first multilingual voice keyboard\n"
+                        + "• " + LanguageProfile.getAll().size() + " working keyboards including all 22 official Indian languages & Hinglish\n"
+                        + "• Mixed-script voice typing across " + MultiScriptDictionaries.getSupportedScriptCount() + " Indian/Urdu scripts\n"
                         + "• 100% free, zero ads, no cloud tracking\n"
-                        + "• Diagnostic logs stay strictly local on your device\n"
-                        + "• Password fields are always redacted")
+                        + "• Diagnostic logs stay strictly local; password fields are always redacted\n\n"
+                        + "Note: Gboard supports 900+ language varieties. Real-world code-mixed ASR "
+                        + "uses Android's SpeechRecognizer + on-device script dictionaries (not yet a neural "
+                        + "code-switching model).")
                 .setPositiveButton("OK", null)
                 .show();
     }

@@ -49,6 +49,14 @@ public final class VaaniPrefs {
     private static final String KEY_PAUSE_TOLERANCE_MS = "pause_tolerance_ms";
     private static final String KEY_DIAGNOSTIC_LOGGING = "diagnostic_logging_enabled";
     private static final String KEY_LOG_INCLUDE_TEXT = "diagnostic_log_include_text";
+    private static final String KEY_SHOW_KEY_BORDERS = "show_key_borders";
+    private static final String KEY_SOUND_ON_KEYPRESS = "sound_on_keypress";
+    private static final String KEY_HAPTIC_STRENGTH_MS = "haptic_strength_ms";
+    private static final String KEY_DOUBLE_SPACE_PERIOD = "double_space_period";
+    private static final String KEY_AUTO_CAPITALIZE = "auto_capitalize";
+    private static final String KEY_USE_VOICE_TYPING = "use_voice_typing";
+    private static final String KEY_MULTILINGUAL_TYPING = "multilingual_typing";
+    private static final String KEY_LANG_LAYOUT_PREFIX = "lang_layout_";
 
     private final SharedPreferences prefs;
 
@@ -229,7 +237,7 @@ public final class VaaniPrefs {
     }
 
     public String getThemeName() {
-        return prefs.getString(KEY_THEME, "LIGHT");
+        return prefs.getString(KEY_THEME, "SYSTEM_DYNAMIC");
     }
 
     public void setThemeName(String theme) {
@@ -315,6 +323,74 @@ public final class VaaniPrefs {
 
     public void setLogIncludeText(boolean value) {
         prefs.edit().putBoolean(KEY_LOG_INCLUDE_TEXT, value).apply();
+    }
+
+    public boolean isShowKeyBorders() {
+        return prefs.getBoolean(KEY_SHOW_KEY_BORDERS, true);
+    }
+
+    public void setShowKeyBorders(boolean value) {
+        prefs.edit().putBoolean(KEY_SHOW_KEY_BORDERS, value).apply();
+    }
+
+    public boolean isSoundOnKeypress() {
+        return prefs.getBoolean(KEY_SOUND_ON_KEYPRESS, false);
+    }
+
+    public void setSoundOnKeypress(boolean value) {
+        prefs.edit().putBoolean(KEY_SOUND_ON_KEYPRESS, value).apply();
+    }
+
+    public int getHapticStrengthMs() {
+        return prefs.getInt(KEY_HAPTIC_STRENGTH_MS, 18);
+    }
+
+    public void setHapticStrengthMs(int ms) {
+        int clamped = Math.max(6, Math.min(45, ms));
+        prefs.edit().putInt(KEY_HAPTIC_STRENGTH_MS, clamped).apply();
+    }
+
+    public boolean isDoubleSpacePeriod() {
+        return prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true);
+    }
+
+    public void setDoubleSpacePeriod(boolean value) {
+        prefs.edit().putBoolean(KEY_DOUBLE_SPACE_PERIOD, value).apply();
+    }
+
+    public boolean isAutoCapitalize() {
+        return prefs.getBoolean(KEY_AUTO_CAPITALIZE, true);
+    }
+
+    public void setAutoCapitalize(boolean value) {
+        prefs.edit().putBoolean(KEY_AUTO_CAPITALIZE, value).apply();
+    }
+
+    public boolean isUseVoiceTyping() {
+        return prefs.getBoolean(KEY_USE_VOICE_TYPING, true);
+    }
+
+    public void setUseVoiceTyping(boolean value) {
+        prefs.edit().putBoolean(KEY_USE_VOICE_TYPING, value).apply();
+    }
+
+    public boolean isMultilingualTyping() {
+        return prefs.getBoolean(KEY_MULTILINGUAL_TYPING, true);
+    }
+
+    public void setMultilingualTyping(boolean value) {
+        prefs.edit().putBoolean(KEY_MULTILINGUAL_TYPING, value).apply();
+    }
+
+    public String getLanguageLayout(String langId) {
+        if (langId == null) return "default";
+        return prefs.getString(KEY_LANG_LAYOUT_PREFIX + langId, "default");
+    }
+
+    public void setLanguageLayout(String langId, String layoutId) {
+        if (langId == null) return;
+        prefs.edit().putString(KEY_LANG_LAYOUT_PREFIX + langId,
+                (layoutId != null && !layoutId.isEmpty()) ? layoutId : "default").apply();
     }
 
     public Map<String, String> getCustomDictionary() {

@@ -119,6 +119,7 @@ public class VaaniInputMethodService extends InputMethodService {
     private boolean composingLeadingSpace = false;
     private int currentImeAction = EditorInfo.IME_ACTION_NONE;
     private String lastPartialText = "";
+    private long lastSpaceTapMs = 0L;
 
     private Runnable backspaceRepeatRunnable;
 
@@ -128,7 +129,7 @@ public class VaaniInputMethodService extends InputMethodService {
         prefs = new VaaniPrefs(this);
         VaaniLogger.init(this);
         feedback = new FeedbackHelper(this);
-        palette = ThemePalette.forName(prefs.getThemeName());
+        palette = ThemePalette.forContext(this, prefs.getThemeName());
         voiceController = new VoiceTypingController(this, new VoiceListenerImpl());
         syncVoiceConfig();
         VaaniLogger.ime("CREATE", "VaaniInputMethodService created");
@@ -136,7 +137,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
     @Override
     public View onCreateInputView() {
-        palette = ThemePalette.forName(prefs.getThemeName());
+        palette = ThemePalette.forContext(this, prefs.getThemeName());
 
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
@@ -163,11 +164,12 @@ public class VaaniInputMethodService extends InputMethodService {
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         VaaniLogger.syncPrefs(prefs);
-        palette = ThemePalette.forName(prefs.getThemeName());
+        palette = ThemePalette.forContext(this, prefs.getThemeName());
         isPasswordField = checkPasswordField(info);
         currentImeAction = resolveImeAction(info);
         composingActive = false;
         composingLeadingSpace = false;
+        lastSpaceTapMs = 0L;
         if (voiceController != null) {
             voiceController.setPasswordMode(isPasswordField);
         }
@@ -307,6 +309,7 @@ public class VaaniInputMethodService extends InputMethodService {
                 ? "en-IN"
                 : profile.voiceLocale;
         boolean allowAutoSwitch = prefs.isAutoLangSwitch()
+                && prefs.isMultilingualTyping()
                 && prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.MIXED;
         voiceController.configure(
                 voiceLocale,
@@ -491,10 +494,12 @@ public class VaaniInputMethodService extends InputMethodService {
     private void updateMicButtonOnly() {
         if (toolbarMicBtn == null) return;
         boolean listening = voiceController.isListening();
-        if (isPasswordField) {
+        if (isPasswordField || !prefs.isUseVoiceTyping()) {
             toolbarMicBtn.setText("🎤 Off");
             toolbarMicBtn.setEnabled(false);
-            toolbarMicBtn.setContentDescription("Voice typing disabled in password field for privacy");
+            toolbarMicBtn.setContentDescription(isPasswordField
+                    ? "Voice typing disabled in password field for privacy"
+                    : "Voice typing turned off in settings");
             toolbarMicBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 8));
             toolbarMicBtn.setTextColor(palette.secondaryText);
         } else {
@@ -606,10 +611,13 @@ public class VaaniInputMethodService extends InputMethodService {
                     Math.max(15, fontSizeSp - 2), false), matchWrap());
         }
 
+        String layoutId = profile.resolveLayoutId(prefs.getLanguageLayout(profile.id));
+        boolean usesLatin = profile.usesLatinLayout(layoutId);
+
         String[][] rows;
         switch (currentLayer) {
             case ALPHA_SHIFTED:
-                rows = profile.shiftedRows;
+                rows = profile.getRowsForLayout(layoutId, true);
                 break;
             case SYMBOLS_1:
                 rows = LanguageProfile.SYMBOL_ROWS_PAGE_1;
@@ -618,7 +626,7 @@ public class VaaniInputMethodService extends InputMethodService {
                 rows = LanguageProfile.SYMBOL_ROWS_PAGE_2;
                 break;
             default:
-                rows = profile.normalRows;
+                rows = profile.getRowsForLayout(layoutId, false);
                 break;
         }
 
@@ -627,21 +635,27 @@ public class VaaniInputMethodService extends InputMethodService {
             String[] keys = rows[r];
             boolean isBottomAlphaRow = isLastRowWithControls && (r == rows.length - 1);
 
-            if (isBottomAlphaRow && currentLayer != KeyLayer.SYMBOLS_1 && currentLayer != KeyLayer.SYMBOLS_2 && !profile.isIndic && !profile.isRtl) {
-                // English QWERTY bottom row with Shift + Backspace
+            if (isBottomAlphaRow && currentLayer != KeyLayer.SYMBOLS_1 && currentLayer != KeyLayer.SYMBOLS_2 && usesLatin) {
+                // Latin QWERTY/QWERTZ/AZERTY bottom row with Shift + Backspace
                 keysContainer.addView(buildControlWrappedRow(keys, keyHeightPx, fontSizeSp, profile), matchWrap());
             } else if (isBottomAlphaRow && (currentLayer == KeyLayer.SYMBOLS_1 || currentLayer == KeyLayer.SYMBOLS_2)) {
                 // Symbol bottom row with 1/2 toggle + Backspace
                 keysContainer.addView(buildSymbolWrappedRow(keys, keyHeightPx, fontSizeSp), matchWrap());
             } else {
-                boolean rtlRow = profile.isRtl && (currentLayer == KeyLayer.ALPHA_NORMAL || currentLayer == KeyLayer.ALPHA_SHIFTED);
+                boolean rtlRow = profile.isRtl && !usesLatin
+                        && (currentLayer == KeyLayer.ALPHA_NORMAL || currentLayer == KeyLayer.ALPHA_SHIFTED);
                 keysContainer.addView(buildCharRow(keys, keyHeightPx, fontSizeSp, rtlRow), matchWrap());
             }
         }
 
-        // For Indic & Urdu layouts add a dedicated clear row with Shift/Vowels + Space-helpers + Backspace
-        if ((profile.isIndic || profile.isRtl) && (currentLayer == KeyLayer.ALPHA_NORMAL || currentLayer == KeyLayer.ALPHA_SHIFTED)) {
+        // For non-Latin Indic & RTL layouts add a dedicated clear row with Shift/Vowels + Space-helpers + Backspace
+        if (!usesLatin && (profile.isIndic || profile.isRtl)
+                && (currentLayer == KeyLayer.ALPHA_NORMAL || currentLayer == KeyLayer.ALPHA_SHIFTED)) {
             keysContainer.addView(buildIndicUtilityRow(profile, Math.max(dp(46), (int) (keyHeightPx * 0.92f)), fontSizeSp), matchWrap());
+        } else if (!usesLatin && !profile.isIndic && !profile.isRtl
+                && (currentLayer == KeyLayer.ALPHA_NORMAL || currentLayer == KeyLayer.ALPHA_SHIFTED)) {
+            // Cyrillic / Greek / Thai utility row with Shift + Backspace
+            keysContainer.addView(buildControlWrappedRow(new String[0], Math.max(dp(46), (int) (keyHeightPx * 0.9f)), fontSizeSp, profile), matchWrap());
         }
 
         // Bottom Action Row: 123 | Globe | Space | Punct | Enter/Send
@@ -843,7 +857,24 @@ public class VaaniInputMethodService extends InputMethodService {
         spaceBtn.setContentDescription("Space, " + profile.englishName + ", " + describeScriptMode(prefs.getScriptMode()));
         FeedbackHelper.applyActionLabels(spaceBtn, "Insert space", "Switch to next language");
         spaceBtn.setOnClickListener(v -> {
-            feedback.vibrateKey(prefs.isHapticEnabled());
+            feedback.vibrateKey(prefs.isHapticEnabled(), prefs.getHapticStrengthMs());
+            feedback.playKeyClick(prefs.isSoundOnKeypress());
+            long now = System.currentTimeMillis();
+            InputConnection ic = getCurrentInputConnection();
+            if (prefs.isDoubleSpacePeriod() && ic != null && (now - lastSpaceTapMs) <= 450L) {
+                CharSequence before = ic.getTextBeforeCursor(3, 0);
+                if (before != null && before.length() >= 2 && before.charAt(before.length() - 1) == ' ') {
+                    char prev = before.charAt(before.length() - 2);
+                    if (Character.isLetterOrDigit(prev)) {
+                        String mark = (profile.isIndic && prefs.isUsePurnaViram()) ? profile.purnaViram : ".";
+                        ic.deleteSurroundingText(1, 0);
+                        ic.commitText(mark + " ", 1);
+                        lastSpaceTapMs = 0L;
+                        return;
+                    }
+                }
+            }
+            lastSpaceTapMs = now;
             commitDirectText(" ");
         });
         spaceBtn.setOnLongClickListener(v -> {
@@ -904,14 +935,25 @@ public class VaaniInputMethodService extends InputMethodService {
     }
 
     private void onCharKeyPressed(String text) {
-        feedback.vibrateKey(prefs.isHapticEnabled());
+        feedback.vibrateKey(prefs.isHapticEnabled(), prefs.getHapticStrengthMs());
+        feedback.playKeyClick(prefs.isSoundOnKeypress());
+        lastSpaceTapMs = 0L;
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         ic.commitText(text, 1);
 
-        if (currentLayer == KeyLayer.ALPHA_SHIFTED && !capsLock
-                && !LanguageProfile.getById(prefs.getActiveLanguage()).isIndic
-                && !LanguageProfile.getById(prefs.getActiveLanguage()).isRtl) {
+        LanguageProfile profile = LanguageProfile.getById(prefs.getActiveLanguage());
+        boolean usesLatin = profile.usesLatinLayout(prefs.getLanguageLayout(profile.id));
+        if (usesLatin && !capsLock && prefs.isAutoCapitalize()) {
+            if (".".equals(text) || "?".equals(text) || "!".equals(text)) {
+                if (currentLayer != KeyLayer.ALPHA_SHIFTED) {
+                    currentLayer = KeyLayer.ALPHA_SHIFTED;
+                    rebuildKeyboardRows();
+                    return;
+                }
+            }
+        }
+        if (currentLayer == KeyLayer.ALPHA_SHIFTED && !capsLock && usesLatin) {
             currentLayer = KeyLayer.ALPHA_NORMAL;
             rebuildKeyboardRows();
         }
@@ -1122,6 +1164,10 @@ public class VaaniInputMethodService extends InputMethodService {
             announceSmart("Voice typing is disabled in password fields for privacy.");
             return;
         }
+        if (!prefs.isUseVoiceTyping()) {
+            announceSmart("Voice typing is turned off in settings.");
+            return;
+        }
         if (voiceController.isListening()) {
             voiceController.stop();
         } else if (!voicePanelVisible) {
@@ -1138,6 +1184,10 @@ public class VaaniInputMethodService extends InputMethodService {
     private void toggleVoiceImmediately() {
         if (isPasswordField) {
             announceSmart("Voice typing is disabled in password fields for privacy.");
+            return;
+        }
+        if (!prefs.isUseVoiceTyping()) {
+            announceSmart("Voice typing is turned off in settings.");
             return;
         }
         if (!voicePanelVisible) {
@@ -1444,13 +1494,14 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private StateListDrawable makeKeyBg(int normalColor, int pressedColor, int borderColor, int radiusDp) {
         StateListDrawable sld = new StateListDrawable();
+        boolean bordered = prefs == null || prefs.isShowKeyBorders();
         // Visible high-contrast focus ring for TalkBack & Switch Access
         sld.addState(new int[]{android.R.attr.state_focused},
                 makeRoundedBg(pressedColor, palette.focusBorder, radiusDp, 3));
         sld.addState(new int[]{android.R.attr.state_pressed},
                 makeRoundedBg(pressedColor, palette.focusBorder, radiusDp, 2));
         sld.addState(new int[]{},
-                makeRoundedBg(normalColor, borderColor, radiusDp, 1));
+                makeRoundedBg(normalColor, bordered ? borderColor : android.graphics.Color.TRANSPARENT, radiusDp, bordered ? 1 : 0));
         return sld;
     }
 

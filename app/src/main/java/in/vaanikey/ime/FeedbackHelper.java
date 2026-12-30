@@ -19,6 +19,7 @@ public final class FeedbackHelper {
 
     private final Context context;
     private final AccessibilityManager accessibilityManager;
+    private final AudioManager audioManager;
     private final Vibrator vibrator;
     private ToneGenerator toneGenerator;
 
@@ -26,6 +27,8 @@ public final class FeedbackHelper {
         this.context = context.getApplicationContext();
         this.accessibilityManager = (AccessibilityManager)
                 this.context.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        this.audioManager = (AudioManager)
+                this.context.getSystemService(Context.AUDIO_SERVICE);
         this.vibrator = resolveVibrator(this.context);
         try {
             this.toneGenerator = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45);
@@ -50,8 +53,22 @@ public final class FeedbackHelper {
     }
 
     public void vibrateKey(boolean enabled) {
+        vibrateKey(enabled, 18);
+    }
+
+    public void vibrateKey(boolean enabled, int durationMs) {
         if (!enabled || vibrator == null || !vibrator.hasVibrator()) return;
-        vibrateMs(18, 80);
+        int ms = Math.max(5, Math.min(60, durationMs));
+        int amp = ms <= 10 ? 55 : (ms <= 22 ? 85 : 140);
+        vibrateMs(ms, amp);
+    }
+
+    public void playKeyClick(boolean enabled) {
+        if (!enabled || audioManager == null) return;
+        try {
+            audioManager.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, -1f);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     public void vibrateMicStart(boolean enabled) {
