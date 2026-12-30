@@ -17,6 +17,8 @@ import android.speech.SpeechRecognizer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Hardened multi-tier SpeechRecognizer controller for Android InputMethodServices:
@@ -30,6 +32,13 @@ import java.util.List;
  *      Tier 2: Alternate installed RecognitionService (e.g. Google TTS / Google App)
  *      Tier 3: Android 12+ on-device recognizer (createOnDeviceSpeechRecognizer)
  *      Tier 4: Signals IME to offer/launch foreground VoiceCaptureActivity popup fallback
+ *
+ * v1.3.3 Logging Improvements:
+ * - Recognizer generation guard drops and logs stale callbacks from destroyed recognizers.
+ * - Explicit state machine logging (IDLE -> STARTING -> READY -> SPEAKING -> PROCESSING -> ...).
+ * - Unique attempt IDs, pre-start SESSION_START ordering, full intent summary & engine list.
+ * - Per-session RMS audio energy & partial stability summary (zero log spam).
+ * - Logs onEvent, Bundle keys, late/ignored callbacks, and cancel/destroy exceptions.
  */
 public final class VoiceTypingController {
 
@@ -54,14 +63,81 @@ public final class VoiceTypingController {
         }
     }
 
+    private enum VoiceState {
+        IDLE,
+        STARTING,
+        READY,
+        SPEAKING,
+        PROCESSING,
+        RETRYING,
+        STOPPING,
+        ERROR
+    }
+
+    private static final class SessionStats {
+        final String attemptId;
+        final long startMs;
+        boolean didReady = false;
+        boolean didBeginSpeech = false;
+        boolean didEndSpeech = false;
+        int partialCount = 0;
+        int partialEmptyCount = 0;
+        int partialRewriteCount = 0;
+        int rmsCount = 0;
+        int rmsNonZeroCount = 0;
+        float rmsMin = Float.POSITIVE_INFINITY;
+        float rmsMax = Float.NEGATIVE_INFINITY;
+        double rmsSum = 0d;
+
+        SessionStats(String attemptId, long startMs) {
+            this.attemptId = attemptId;
+            this.startMs = startMs;
+        }
+
+        void recordRms(float rmsdB) {
+            rmsCount++;
+            if (rmsdB > 0.1f) {
+                rmsNonZeroCount++;
+            }
+            if (rmsdB < rmsMin) rmsMin = rmsdB;
+            if (rmsdB > rmsMax) rmsMax = rmsdB;
+            rmsSum += rmsdB;
+        }
+
+        long elapsedMs() {
+            return Math.max(0L, System.currentTimeMillis() - startMs);
+        }
+
+        String summary() {
+            String rmsStr;
+            if (rmsCount == 0) {
+                rmsStr = "rms=0";
+            } else {
+                float avg = (float) (rmsSum / rmsCount);
+                rmsStr = String.format(Locale.ROOT,
+                        "rms(n=%d,nz=%d,min=%.1f,max=%.1f,avg=%.1f)",
+                        rmsCount, rmsNonZeroCount, rmsMin, rmsMax, avg);
+            }
+            return "dur=" + elapsedMs() + "ms"
+                    + " ready=" + didReady
+                    + " beg=" + didBeginSpeech
+                    + " end=" + didEndSpeech
+                    + " p=" + partialCount
+                    + "(empty=" + partialEmptyCount + ",rw=" + partialRewriteCount + ") "
+                    + rmsStr;
+        }
+    }
+
     private final Context context;
     private final Listener listener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final String instanceTag;
 
     private SpeechRecognizer recognizer;
     private String preferredEngineFlat = "";
     private String activeEngineFlat = "";
     private boolean userWantsListening = false;
+    private boolean passwordMode = false;
     private boolean continuousMode = true;
     private boolean preferOffline = false;
     private boolean enableAutoFormatting = true;
@@ -79,14 +155,23 @@ public final class VoiceTypingController {
     private String lastSessionPartial = "";
     private boolean partialRescuedOrCommitted = false;
 
-    private long sessionStartMs = 0L;
+    private VoiceState state = VoiceState.IDLE;
+    private long recognizerGeneration = 0L;
     private int sessionCounter = 0;
+    private String currentAttemptId = "none";
+    private SessionStats activeStats = new SessionStats("none", System.currentTimeMillis());
+    private String pendingRestartReason = "";
 
     private final Runnable restartRunnable = new Runnable() {
         @Override
         public void run() {
+            String reason = pendingRestartReason;
+            pendingRestartReason = "";
             if (userWantsListening) {
+                VaaniLogger.voice("RESTART_RUN", "prev=" + currentAttemptId + " reason=" + reason);
                 startSessionInternal();
+            } else {
+                VaaniLogger.voice("RESTART_SKIP", "prev=" + currentAttemptId + " reason=" + reason + " (user stopped)");
             }
         }
     };
@@ -95,6 +180,7 @@ public final class VoiceTypingController {
         // Keep the IME service context rather than forcing applicationContext for safer service binding
         this.context = context;
         this.listener = listener;
+        this.instanceTag = "C" + Long.toString(System.currentTimeMillis() % 10000L);
         VaaniLogger.init(context);
     }
 
@@ -118,7 +204,8 @@ public final class VoiceTypingController {
                     }
                 }
             }
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException e) {
+            VaaniLogger.error("ENGINES_ERR", "queryIntentServices failed: " + e.getClass().getSimpleName() + ":" + e.getMessage());
         }
         return engines;
     }
@@ -127,10 +214,15 @@ public final class VoiceTypingController {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 return SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
+                VaaniLogger.error("ONDEV_ERR", "isOnDeviceRecognitionAvailable failed: " + e.getMessage());
             }
         }
         return false;
+    }
+
+    public void setPasswordMode(boolean isPassword) {
+        this.passwordMode = isPassword;
     }
 
     public boolean isListening() {
@@ -146,6 +238,14 @@ public final class VoiceTypingController {
         if (altEngineIndex >= 0) return "T2:alt[" + altEngineIndex + "]=" + activeEngineFlat;
         if (useMinimalIntent) return "T1:minimal(" + (activeEngineFlat.isEmpty() ? "default" : activeEngineFlat) + ")";
         return "T0:full(" + (activeEngineFlat.isEmpty() ? "default" : activeEngineFlat) + ")";
+    }
+
+    private void setState(VoiceState next, String reason) {
+        VoiceState prev = this.state;
+        this.state = next;
+        if (prev != next) {
+            VaaniLogger.voice("STATE", currentAttemptId + " " + prev.name() + "->" + next.name() + " (" + reason + ")");
+        }
     }
 
     public void configure(
@@ -173,7 +273,7 @@ public final class VoiceTypingController {
             this.preferredEngineFlat = cleanEngine;
             this.activeEngineFlat = cleanEngine;
             resetFallbackState();
-            destroyRecognizerOnly();
+            destroyRecognizerOnly("engine-change");
             VaaniLogger.voice("CONFIG", "engine changed -> " + (cleanEngine.isEmpty() ? "<default>" : cleanEngine));
         } else if (localeChanged) {
             resetFallbackState();
@@ -183,8 +283,8 @@ public final class VoiceTypingController {
         if (userWantsListening && (localeChanged || engineChanged)) {
             rescuePartialIfAny("config-change");
             mainHandler.removeCallbacks(restartRunnable);
-            destroyRecognizerOnly();
-            mainHandler.postDelayed(restartRunnable, 280);
+            destroyRecognizerOnly("config-restart");
+            scheduleRestart(280, localeChanged ? "locale-change" : "engine-change");
         }
     }
 
@@ -205,7 +305,8 @@ public final class VoiceTypingController {
             String rescued = lastSessionPartial;
             partialRescuedOrCommitted = true;
             lastSessionPartial = "";
-            VaaniLogger.voice("RESCUE", "reason=" + reason + " text=" + VaaniLogger.describeText(rescued, false));
+            VaaniLogger.voice("RESCUE", currentAttemptId + " reason=" + reason
+                    + " text=" + VaaniLogger.describeText(rescued, passwordMode));
             listener.onRescuePartial(rescued);
         }
     }
@@ -214,6 +315,7 @@ public final class VoiceTypingController {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             VaaniLogger.error("PERM", "RECORD_AUDIO permission missing");
+            setState(VoiceState.ERROR, "permission-missing");
             listener.onPermissionMissing();
             return false;
         }
@@ -226,6 +328,7 @@ public final class VoiceTypingController {
                 && alternateEngines.isEmpty()
                 && !onDevAvail) {
             VaaniLogger.error("START", "No speech engine available (sysAvail=false, onDev=false, alts=0)");
+            setState(VoiceState.ERROR, "no-engine");
             listener.onError("No background speech engine found. Use Popup Mic below.", true);
             return false;
         }
@@ -233,8 +336,9 @@ public final class VoiceTypingController {
         userWantsListening = true;
         resetFallbackState();
         mainHandler.removeCallbacks(restartRunnable);
-        destroyRecognizerOnly();
-        VaaniLogger.voice("USER_START", "locale=" + activeLocale
+        destroyRecognizerOnly("user-start");
+        VaaniLogger.voice("USER_START", "inst=" + instanceTag
+                + " locale=" + activeLocale
                 + " cont=" + continuousMode
                 + " offline=" + preferOffline
                 + " autoFmt=" + enableAutoFormatting
@@ -249,21 +353,35 @@ public final class VoiceTypingController {
     }
 
     public void stop() {
-        VaaniLogger.voice("USER_STOP", "wasListening=" + userWantsListening
-                + " hasPartial=" + (!partialRescuedOrCommitted && !lastSessionPartial.isEmpty()));
+        boolean wasListening = userWantsListening;
+        boolean hasPartial = !partialRescuedOrCommitted && !lastSessionPartial.isEmpty();
+        VaaniLogger.voice("USER_STOP", currentAttemptId
+                + " wasListening=" + wasListening
+                + " hasPartial=" + hasPartial
+                + " " + activeStats.summary());
+        setState(VoiceState.STOPPING, "user-stop");
         userWantsListening = false;
         mainHandler.removeCallbacks(restartRunnable);
+        pendingRestartReason = "";
         rescuePartialIfAny("user-stop");
-        cancelAndDestroy();
+        cancelAndDestroy("user-stop");
+        setState(VoiceState.IDLE, "stopped");
         listener.onRmsChanged(0f);
         listener.onStateChanged(false, "Voice paused");
     }
 
     public void destroy() {
+        if (userWantsListening || recognizer != null) {
+            VaaniLogger.voice("CTRL_DESTROY", currentAttemptId
+                    + " wasListening=" + userWantsListening
+                    + " " + activeStats.summary());
+        }
         userWantsListening = false;
         mainHandler.removeCallbacks(restartRunnable);
+        pendingRestartReason = "";
         rescuePartialIfAny("destroy");
-        cancelAndDestroy();
+        cancelAndDestroy("destroy");
+        setState(VoiceState.IDLE, "destroyed");
     }
 
     private void refreshAlternateEngines() {
@@ -281,47 +399,65 @@ public final class VoiceTypingController {
                 alternateEngines.add(info.componentFlat);
             }
         }
+        VaaniLogger.voice("ENGINES", "alts=" + alternateEngines.size() + " " + alternateEngines.toString());
     }
 
-    private void cancelAndDestroy() {
+    private void cancelAndDestroy(String reason) {
+        recognizerGeneration++;
         if (recognizer != null) {
             try {
                 recognizer.cancel();
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
+                VaaniLogger.error("REC_CANCEL_EX", reason + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
             }
             try {
                 recognizer.destroy();
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
+                VaaniLogger.error("REC_DESTROY_EX", reason + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
             }
             recognizer = null;
         }
     }
 
-    private void destroyRecognizerOnly() {
+    private void destroyRecognizerOnly(String reason) {
+        recognizerGeneration++;
         if (recognizer != null) {
             try {
                 recognizer.destroy();
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
+                VaaniLogger.error("REC_DESTROY_EX", reason + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
             }
             recognizer = null;
         }
     }
 
-    private void ensureRecognizer() {
-        if (recognizer != null) return;
+    private void ensureRecognizer(long gen, String attemptId) {
+        if (recognizer != null) {
+            // Re-bind listener with the new attemptId/gen for clean session attribution
+            recognizer.setRecognitionListener(new InternalRecognitionListener(gen, attemptId));
+            return;
+        }
 
+        String creationMode;
         if (useOnDeviceRecognizer && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 && isOnDeviceAvailable(context)) {
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
+            creationMode = "on-device";
         } else if (activeEngineFlat != null && !activeEngineFlat.isEmpty()) {
             ComponentName customCn = ComponentName.unflattenFromString(activeEngineFlat);
-            recognizer = (customCn != null)
-                    ? SpeechRecognizer.createSpeechRecognizer(context, customCn)
-                    : SpeechRecognizer.createSpeechRecognizer(context);
+            if (customCn != null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(context, customCn);
+                creationMode = "custom=" + activeEngineFlat;
+            } else {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(context);
+                creationMode = "custom-invalid-fallback-default(" + activeEngineFlat + ")";
+            }
         } else {
             recognizer = SpeechRecognizer.createSpeechRecognizer(context);
+            creationMode = "system-default";
         }
-        recognizer.setRecognitionListener(new InternalRecognitionListener());
+        recognizer.setRecognitionListener(new InternalRecognitionListener(gen, attemptId));
+        VaaniLogger.voice("REC_CREATE", attemptId + " gen=" + gen + " mode=" + creationMode);
     }
 
     private Intent buildRecognitionIntent() {
@@ -378,28 +514,61 @@ public final class VoiceTypingController {
         return intent;
     }
 
+    private String summarizeIntent(Intent intent) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("lang=").append(activeLocale);
+        sb.append(" minimal=").append(useMinimalIntent);
+        if (!useMinimalIntent) {
+            sb.append(" offline=").append(intent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                sb.append(" fmt=").append(intent.getStringExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING) != null);
+                sb.append(" hideP=").append(intent.getBooleanExtra(RecognizerIntent.EXTRA_HIDE_PARTIAL_TRAILING_PUNCTUATION, false));
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                sb.append(" langDet=").append(intent.getBooleanExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, false));
+                if (intent.getBooleanExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, false)) {
+                    sb.append(" langSw=").append(intent.getStringExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH));
+                    sb.append(" allowed=").append(intent.getStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES));
+                }
+            }
+            sb.append(" minMs=").append(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 0L));
+            sb.append(" posMs=").append(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 0L));
+        }
+        sb.append(" cmpMs=").append(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 0L));
+        sb.append(" maxRes=").append(intent.getIntExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 0));
+        return sb.toString();
+    }
+
     private void startSessionInternal() {
         if (!userWantsListening) return;
+        sessionCounter++;
+        recognizerGeneration++;
+        final long gen = recognizerGeneration;
+        final String attemptId = instanceTag + "-S" + sessionCounter;
+        currentAttemptId = attemptId;
+        activeStats = new SessionStats(attemptId, System.currentTimeMillis());
+        lastSessionPartial = "";
+        partialRescuedOrCommitted = false;
+
         try {
-            sessionCounter++;
-            sessionStartMs = System.currentTimeMillis();
-            lastSessionPartial = "";
-            partialRescuedOrCommitted = false;
-            ensureRecognizer();
+            setState(VoiceState.STARTING, "startListening");
+            ensureRecognizer(gen, attemptId);
             Intent intent = buildRecognitionIntent();
-            recognizer.startListening(intent);
-            VaaniLogger.voice("SESSION_START", "#" + sessionCounter
+            // Log SESSION_START BEFORE calling startListening() so synchronous callbacks appear AFTER it!
+            VaaniLogger.voice("SESSION_START", attemptId
+                    + " gen=" + gen
                     + " " + getActiveTierDescription()
-                    + " locale=" + activeLocale
-                    + " minimal=" + useMinimalIntent
-                    + " silenceMs=" + silenceTimeoutMs);
+                    + " " + summarizeIntent(intent));
             listener.onStateChanged(true, buildListeningLabel());
+            recognizer.startListening(intent);
         } catch (RuntimeException e) {
-            VaaniLogger.error("START_EX", "#" + sessionCounter + " " + getActiveTierDescription()
+            VaaniLogger.error("START_EX", attemptId
+                    + " " + getActiveTierDescription()
                     + " ex=" + e.getClass().getSimpleName() + ":" + e.getMessage());
             rescuePartialIfAny("start-exception");
             if (!tryAdvanceFallback("Start exception: " + e.getMessage())) {
                 userWantsListening = false;
+                setState(VoiceState.ERROR, "start-exception-exhausted");
                 listener.onError("Could not start inline mic (" + e.getMessage() + "). Tap Popup Mic below.", true);
             }
         }
@@ -424,9 +593,9 @@ public final class VoiceTypingController {
         // Tier 1: retry same engine with bare-minimum intent
         if (!useMinimalIntent) {
             useMinimalIntent = true;
-            VaaniLogger.voice("FALLBACK", reason + " -> " + getActiveTierDescription());
-            cancelAndDestroy();
-            scheduleRestart(300);
+            VaaniLogger.voice("FALLBACK", currentAttemptId + " " + reason + " -> " + getActiveTierDescription());
+            cancelAndDestroy("fallback-t1");
+            scheduleRestart(300, "fallback-t1");
             return true;
         }
 
@@ -436,9 +605,9 @@ public final class VoiceTypingController {
             activeEngineFlat = alternateEngines.get(altEngineIndex);
             useOnDeviceRecognizer = false;
             useMinimalIntent = true;
-            VaaniLogger.voice("FALLBACK", reason + " -> " + getActiveTierDescription());
-            cancelAndDestroy();
-            scheduleRestart(350);
+            VaaniLogger.voice("FALLBACK", currentAttemptId + " " + reason + " -> " + getActiveTierDescription());
+            cancelAndDestroy("fallback-t2");
+            scheduleRestart(350, "fallback-t2");
             return true;
         }
 
@@ -446,22 +615,29 @@ public final class VoiceTypingController {
         if (!useOnDeviceRecognizer && isOnDeviceAvailable(context)) {
             useOnDeviceRecognizer = true;
             useMinimalIntent = true;
-            VaaniLogger.voice("FALLBACK", reason + " -> " + getActiveTierDescription());
-            cancelAndDestroy();
-            scheduleRestart(350);
+            VaaniLogger.voice("FALLBACK", currentAttemptId + " " + reason + " -> " + getActiveTierDescription());
+            cancelAndDestroy("fallback-t3");
+            scheduleRestart(350, "fallback-t3");
             return true;
         }
 
-        VaaniLogger.error("FALLBACK_EXHAUSTED", reason + " (no more tiers)");
+        VaaniLogger.error("FALLBACK_EXHAUSTED", currentAttemptId + " " + reason
+                + " (no more tiers) " + activeStats.summary());
         return false;
     }
 
-    private void scheduleRestart(long delayMs) {
+    private void scheduleRestart(long delayMs, String reason) {
         if (userWantsListening && (continuousMode || consecutiveHardErrors == 0)) {
+            pendingRestartReason = reason;
+            setState(VoiceState.RETRYING, reason + " +" + delayMs + "ms");
+            VaaniLogger.voice("RESTART_SCHED", currentAttemptId + " delay=" + delayMs + "ms reason=" + reason);
             mainHandler.removeCallbacks(restartRunnable);
             mainHandler.postDelayed(restartRunnable, delayMs);
         } else {
+            VaaniLogger.voice("RESTART_NO", currentAttemptId + " reason=" + reason
+                    + " cont=" + continuousMode + " hard=" + consecutiveHardErrors);
             userWantsListening = false;
+            setState(VoiceState.IDLE, "no-restart");
             listener.onRmsChanged(0f);
             listener.onStateChanged(false, "Tap mic to speak");
         }
@@ -486,33 +662,68 @@ public final class VoiceTypingController {
         }
     }
 
-    private long elapsedMs() {
-        return sessionStartMs > 0 ? Math.max(0L, System.currentTimeMillis() - sessionStartMs) : 0L;
+    private static String bundleKeys(Bundle bundle) {
+        if (bundle == null) return "null";
+        Set<String> keys = bundle.keySet();
+        if (keys == null || keys.isEmpty()) return "[]";
+        return keys.toString();
     }
 
     private final class InternalRecognitionListener implements RecognitionListener {
 
+        private final long listenerGen;
+        private final String attemptId;
+
+        InternalRecognitionListener(long listenerGen, String attemptId) {
+            this.listenerGen = listenerGen;
+            this.attemptId = attemptId;
+        }
+
+        private boolean isStale(String callbackName) {
+            if (listenerGen != recognizerGeneration) {
+                VaaniLogger.voice("STALE_CB", attemptId + " gen=" + listenerGen
+                        + " activeGen=" + recognizerGeneration + " cb=" + callbackName);
+                return true;
+            }
+            return false;
+        }
+
         @Override
         public void onReadyForSpeech(Bundle params) {
-            if (!userWantsListening) return;
+            if (isStale("onReadyForSpeech")) return;
+            if (!userWantsListening) {
+                VaaniLogger.voice("READY_IGNORED", attemptId + " (stopped)");
+                return;
+            }
             consecutiveHardErrors = 0;
-            VaaniLogger.voice("READY", "#" + sessionCounter + " +" + elapsedMs() + "ms " + getActiveTierDescription());
+            activeStats.didReady = true;
+            setState(VoiceState.READY, "onReadyForSpeech");
+            VaaniLogger.voice("READY", attemptId + " +" + activeStats.elapsedMs() + "ms "
+                    + getActiveTierDescription() + " keys=" + bundleKeys(params));
             listener.onStateChanged(true, "Speak now (" + activeLocale + ")");
         }
 
         @Override
         public void onBeginningOfSpeech() {
-            if (!userWantsListening) return;
-            VaaniLogger.voice("SPEECH_BEGIN", "#" + sessionCounter + " +" + elapsedMs() + "ms");
+            if (isStale("onBeginningOfSpeech")) return;
+            if (!userWantsListening) {
+                VaaniLogger.voice("BEGIN_IGNORED", attemptId + " (stopped)");
+                return;
+            }
+            activeStats.didBeginSpeech = true;
+            setState(VoiceState.SPEAKING, "onBeginningOfSpeech");
+            VaaniLogger.voice("SPEECH_BEGIN", attemptId + " +" + activeStats.elapsedMs() + "ms");
             listener.onStateChanged(true, "Listening…");
         }
 
         @Override
         public void onRmsChanged(float rmsdB) {
+            if (isStale("onRmsChanged")) return;
             if (!userWantsListening) {
                 listener.onRmsChanged(0f);
                 return;
             }
+            activeStats.recordRms(rmsdB);
             float normalized = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f));
             listener.onRmsChanged(normalized);
         }
@@ -523,19 +734,29 @@ public final class VoiceTypingController {
 
         @Override
         public void onEndOfSpeech() {
+            if (isStale("onEndOfSpeech")) return;
             listener.onRmsChanged(0f);
-            VaaniLogger.voice("SPEECH_END", "#" + sessionCounter + " +" + elapsedMs() + "ms partialLen=" + lastSessionPartial.length());
+            activeStats.didEndSpeech = true;
+            VaaniLogger.voice("SPEECH_END", attemptId + " partialLen=" + lastSessionPartial.length()
+                    + " " + activeStats.summary());
             if (userWantsListening) {
+                setState(VoiceState.PROCESSING, "onEndOfSpeech");
                 listener.onStateChanged(true, "Processing…");
             }
         }
 
         @Override
         public void onLanguageDetection(Bundle results) {
+            if (isStale("onLanguageDetection")) return;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && results != null) {
                 String detected = results.getString(SpeechRecognizer.DETECTED_LANGUAGE);
+                int confLevel = results.getInt(SpeechRecognizer.LANGUAGE_DETECTION_CONFIDENCE_LEVEL, -1);
+                ArrayList<String> topAlts = results.getStringArrayList(SpeechRecognizer.TOP_LOCALE_ALTERNATIVES);
+                VaaniLogger.voice("LANG_DETECT", attemptId
+                        + " detected=" + detected
+                        + " confLevel=" + confLevel
+                        + " alts=" + (topAlts != null ? topAlts.toString() : "null"));
                 if (detected != null && !detected.isEmpty()) {
-                    VaaniLogger.voice("LANG_DETECT", "#" + sessionCounter + " detected=" + detected);
                     listener.onLanguageDetected(detected);
                 }
             }
@@ -543,20 +764,26 @@ public final class VoiceTypingController {
 
         @Override
         public void onError(int error) {
+            if (isStale("onError:" + error)) return;
             listener.onRmsChanged(0f);
             boolean hadPartial = !partialRescuedOrCommitted && !lastSessionPartial.isEmpty();
             String errDesc = describeError(error);
             if (!userWantsListening) {
-                VaaniLogger.voice("ERROR_IGNORED", "#" + sessionCounter + " " + errDesc + " (stopped)");
+                VaaniLogger.voice("ERROR_IGNORED", attemptId + " " + errDesc + " (stopped) " + activeStats.summary());
                 return;
             }
             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                VaaniLogger.voice("SILENCE_ERR", "#" + sessionCounter + " +" + elapsedMs() + "ms "
-                        + errDesc + " hadPartial=" + hadPartial + " " + getActiveTierDescription());
+                VaaniLogger.voice("SILENCE_ERR", attemptId + " " + errDesc
+                        + " hadPartial=" + hadPartial
+                        + " " + getActiveTierDescription()
+                        + " " + activeStats.summary());
             } else {
-                VaaniLogger.error("VOICE_ERR", "#" + sessionCounter + " +" + elapsedMs() + "ms "
-                        + errDesc + " hadPartial=" + hadPartial + " retries=" + sameEngineTransientRetries
-                        + " hard=" + consecutiveHardErrors + " " + getActiveTierDescription());
+                VaaniLogger.error("VOICE_ERR", attemptId + " " + errDesc
+                        + " hadPartial=" + hadPartial
+                        + " retries=" + sameEngineTransientRetries
+                        + " hard=" + consecutiveHardErrors
+                        + " " + getActiveTierDescription()
+                        + " " + activeStats.summary());
             }
 
             // Always save any speech recognized so far before retrying/stopping!
@@ -564,7 +791,8 @@ public final class VoiceTypingController {
 
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 userWantsListening = false;
-                cancelAndDestroy();
+                setState(VoiceState.ERROR, "insufficient-permissions");
+                cancelAndDestroy("perm-error");
                 listener.onPermissionMissing();
                 return;
             }
@@ -576,12 +804,14 @@ public final class VoiceTypingController {
                     if (recognizer != null) {
                         try {
                             recognizer.cancel();
-                        } catch (RuntimeException ignored) {
+                        } catch (RuntimeException e) {
+                            VaaniLogger.error("REC_CANCEL_EX", "silence-reset " + e.getMessage());
                         }
                     }
-                    scheduleRestart(320);
+                    scheduleRestart(320, "silence-" + error);
                 } else {
                     userWantsListening = false;
+                    setState(VoiceState.IDLE, "no-speech-single");
                     listener.onStateChanged(false, "No speech detected. Tap mic to retry.");
                 }
                 return;
@@ -592,21 +822,22 @@ public final class VoiceTypingController {
                     || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
                 if (sameEngineTransientRetries < 1 && continuousMode) {
                     sameEngineTransientRetries++;
-                    VaaniLogger.voice("RETRY", "network retry #1 on " + getActiveTierDescription());
-                    cancelAndDestroy();
-                    scheduleRestart(500);
+                    VaaniLogger.voice("RETRY", attemptId + " network retry #1 on " + getActiveTierDescription());
+                    cancelAndDestroy("network-retry");
+                    scheduleRestart(500, "network-retry");
                     return;
                 }
                 if (!useOnDeviceRecognizer && isOnDeviceAvailable(context)) {
                     useOnDeviceRecognizer = true;
                     useMinimalIntent = true;
-                    VaaniLogger.voice("FALLBACK", errDesc + " -> " + getActiveTierDescription());
-                    cancelAndDestroy();
-                    scheduleRestart(350);
+                    VaaniLogger.voice("FALLBACK", attemptId + " " + errDesc + " -> " + getActiveTierDescription());
+                    cancelAndDestroy("network-ondev");
+                    scheduleRestart(350, "network-ondev");
                     return;
                 }
                 userWantsListening = false;
-                cancelAndDestroy();
+                setState(VoiceState.ERROR, "network-failed");
+                cancelAndDestroy("network-failed");
                 listener.onError(errDesc + ". Check internet or tap Popup Mic.", true);
                 return;
             }
@@ -618,9 +849,9 @@ public final class VoiceTypingController {
                     || error == SpeechRecognizer.ERROR_SERVER)
                     && sameEngineTransientRetries < 1) {
                 sameEngineTransientRetries++;
-                VaaniLogger.voice("RETRY", "transient retry #1 after " + errDesc + " on " + getActiveTierDescription());
-                cancelAndDestroy();
-                scheduleRestart(550);
+                VaaniLogger.voice("RETRY", attemptId + " transient retry #1 after " + errDesc + " on " + getActiveTierDescription());
+                cancelAndDestroy("transient-retry");
+                scheduleRestart(550, "transient-" + error);
                 return;
             }
 
@@ -632,17 +863,15 @@ public final class VoiceTypingController {
 
             // All inline tiers exhausted -> stop cleanly and guide to guaranteed Popup Mic
             userWantsListening = false;
-            cancelAndDestroy();
+            setState(VoiceState.ERROR, "all-tiers-exhausted");
+            cancelAndDestroy("all-tiers-exhausted");
             listener.onError(errDesc + ". Tap Popup Mic below (works on all phones).", true);
         }
 
         @Override
         public void onResults(Bundle results) {
+            if (isStale("onResults")) return;
             listener.onRmsChanged(0f);
-            if (!userWantsListening) return;
-            consecutiveHardErrors = 0;
-            sameEngineTransientRetries = 0;
-
             ArrayList<String> matches = results != null
                     ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     : null;
@@ -650,18 +879,35 @@ public final class VoiceTypingController {
                     ? results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
                     : null;
 
-            VaaniLogger.voice("FINAL", "#" + sessionCounter + " +" + elapsedMs() + "ms "
-                    + getActiveTierDescription()
+            if (!userWantsListening) {
+                VaaniLogger.voice("FINAL_IGNORED", attemptId + " (stopped) "
+                        + " keys=" + bundleKeys(results)
+                        + " candidates=" + VaaniLogger.describeCandidates(matches, scores, passwordMode));
+                return;
+            }
+            consecutiveHardErrors = 0;
+            sameEngineTransientRetries = 0;
+
+            String scoreMeta = scores == null ? "none" : ("len=" + scores.length);
+            VaaniLogger.voice("FINAL", attemptId
+                    + " " + getActiveTierDescription()
                     + " prevPartialLen=" + lastSessionPartial.length()
-                    + " candidates=" + VaaniLogger.describeCandidates(matches, scores, false));
+                    + " scores=" + scoreMeta
+                    + " keys=" + bundleKeys(results)
+                    + " " + activeStats.summary()
+                    + " candidates=" + VaaniLogger.describeCandidates(matches, scores, passwordMode));
+
+            if (!activeStats.didEndSpeech) {
+                VaaniLogger.voice("NO_EOS", attemptId + " onResults arrived without onEndOfSpeech");
+            }
 
             if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
                 String top = matches.get(0);
                 String prevPartial = lastSessionPartial;
-                if (!prevPartial.isEmpty() && top.trim().length() + 6 < prevPartial.trim().length()) {
-                    VaaniLogger.error("TRUNCATED?", "#" + sessionCounter
-                            + " final shorter than partial! partial=" + VaaniLogger.describeText(prevPartial, false)
-                            + " final=" + VaaniLogger.describeText(top, false));
+                if (!prevPartial.isEmpty() && top.trim().length() + 3 <= prevPartial.trim().length()) {
+                    VaaniLogger.error("TRUNCATED?", attemptId
+                            + " final shorter than partial! partial=" + VaaniLogger.describeText(prevPartial, passwordMode)
+                            + " final=" + VaaniLogger.describeText(top, passwordMode));
                 }
                 partialRescuedOrCommitted = true;
                 lastSessionPartial = "";
@@ -669,37 +915,59 @@ public final class VoiceTypingController {
                 // never accidentally trigger destructive voice commands (send/undo/stop/clear).
                 listener.onFinalResult(top, top);
             } else {
+                VaaniLogger.error("FINAL_EMPTY", attemptId + " empty final results; attempting partial rescue");
                 rescuePartialIfAny("empty-final-results");
             }
 
             if (userWantsListening && continuousMode) {
-                scheduleRestart(260);
+                scheduleRestart(260, "next-utterance");
             } else {
                 userWantsListening = false;
+                setState(VoiceState.IDLE, "single-utterance-done");
                 listener.onStateChanged(false, "Tap mic to speak");
             }
         }
 
         @Override
         public void onPartialResults(Bundle partialResults) {
-            if (!userWantsListening) return;
+            if (isStale("onPartialResults")) return;
             ArrayList<String> matches = partialResults != null
                     ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     : null;
-            if (matches != null && !matches.isEmpty() && matches.get(0) != null) {
-                String p = matches.get(0).trim();
-                if (!p.isEmpty() && !p.equals(lastSessionPartial)) {
-                    lastSessionPartial = p;
-                    partialRescuedOrCommitted = false;
-                    VaaniLogger.voice("PARTIAL", "#" + sessionCounter + " +" + elapsedMs() + "ms "
-                            + VaaniLogger.describeText(p, false));
-                    listener.onPartialResult(p);
+            if (!userWantsListening) {
+                if (matches != null && !matches.isEmpty()) {
+                    VaaniLogger.voice("PARTIAL_IGNORED", attemptId + " (stopped) len="
+                            + (matches.get(0) != null ? matches.get(0).length() : 0));
                 }
+                return;
+            }
+            if (matches == null || matches.isEmpty() || matches.get(0) == null) {
+                activeStats.partialEmptyCount++;
+                return;
+            }
+            String p = matches.get(0).trim();
+            if (p.isEmpty()) {
+                activeStats.partialEmptyCount++;
+                return;
+            }
+            if (!p.equals(lastSessionPartial)) {
+                if (!lastSessionPartial.isEmpty() && p.length() < lastSessionPartial.length()) {
+                    activeStats.partialRewriteCount++;
+                }
+                lastSessionPartial = p;
+                partialRescuedOrCommitted = false;
+                activeStats.partialCount++;
+                VaaniLogger.voice("PARTIAL", attemptId + " #" + activeStats.partialCount
+                        + " +" + activeStats.elapsedMs() + "ms "
+                        + VaaniLogger.describeText(p, passwordMode));
+                listener.onPartialResult(p);
             }
         }
 
         @Override
         public void onEvent(int eventType, Bundle params) {
+            if (isStale("onEvent:" + eventType)) return;
+            VaaniLogger.voice("ENGINE_EVENT", attemptId + " type=" + eventType + " keys=" + bundleKeys(params));
         }
     }
 }

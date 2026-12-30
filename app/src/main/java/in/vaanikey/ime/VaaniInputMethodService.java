@@ -84,10 +84,19 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private static volatile String pendingExternalFormatted = null;
     private static volatile String pendingExternalRaw = null;
+    private static volatile String pendingExternalId = null;
+    private static volatile long pendingExternalEnqueuedMs = 0L;
 
     public static void enqueueExternalVoiceResult(String formatted, String raw) {
+        enqueueExternalVoiceResult(formatted, raw, "P?");
+    }
+
+    public static void enqueueExternalVoiceResult(String formatted, String raw, String popupId) {
         pendingExternalFormatted = formatted;
         pendingExternalRaw = raw;
+        pendingExternalId = popupId != null ? popupId : "P?";
+        pendingExternalEnqueuedMs = System.currentTimeMillis();
+        VaaniLogger.popup("ENQUEUE", pendingExternalId + " len=" + (formatted != null ? formatted.length() : 0));
     }
 
     private Button toolbarMicBtn;
@@ -159,18 +168,27 @@ public class VaaniInputMethodService extends InputMethodService {
         currentImeAction = resolveImeAction(info);
         composingActive = false;
         composingLeadingSpace = false;
+        if (voiceController != null) {
+            voiceController.setPasswordMode(isPasswordField);
+        }
         syncVoiceConfig();
 
         String pkg = info != null && info.packageName != null ? info.packageName : "<unknown>";
         int inputType = info != null ? info.inputType : 0;
+        boolean micGranted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
         VaaniLogger.ime("START_INPUT", "pkg=" + pkg
                 + " restarting=" + restarting
                 + " inputType=0x" + Integer.toHexString(inputType)
                 + " action=" + currentImeAction
                 + " isPwd=" + isPasswordField
                 + " hasIC=" + (getCurrentInputConnection() != null)
+                + " micPerm=" + micGranted
                 + " lang=" + prefs.getActiveLanguage()
-                + " mode=" + prefs.getScriptMode().name());
+                + " mode=" + prefs.getScriptMode().name()
+                + " cont=" + prefs.isContinuousVoice()
+                + " offline=" + prefs.isPreferOffline()
+                + " pauseMs=" + prefs.getPauseToleranceMs());
 
         if (isPasswordField && voiceController.isListening()) {
             voiceController.stop();
@@ -188,24 +206,47 @@ public class VaaniInputMethodService extends InputMethodService {
     private void flushPendingExternalVoiceResult() {
         if (isPasswordField) {
             if (pendingExternalFormatted != null) {
-                VaaniLogger.popup("FLUSH_SKIP", "password field — external result dropped");
+                VaaniLogger.popup("FLUSH_SKIP", (pendingExternalId != null ? pendingExternalId : "P?")
+                        + " password field — external result dropped");
             }
             pendingExternalFormatted = null;
             pendingExternalRaw = null;
+            pendingExternalId = null;
+            pendingExternalEnqueuedMs = 0L;
             return;
         }
         final String formatted = pendingExternalFormatted;
         final String raw = pendingExternalRaw;
+        final String popupId = pendingExternalId != null ? pendingExternalId : "P?";
+        final long enqueuedMs = pendingExternalEnqueuedMs;
         if (formatted != null && !formatted.isEmpty()) {
             pendingExternalFormatted = null;
             pendingExternalRaw = null;
-            VaaniLogger.popup("FLUSH_SCHED", "delay=120ms " + VaaniLogger.describeText(formatted, false));
+            pendingExternalId = null;
+            pendingExternalEnqueuedMs = 0L;
+            long waitSoFar = enqueuedMs > 0L ? Math.max(0L, System.currentTimeMillis() - enqueuedMs) : -1L;
+            VaaniLogger.popup("FLUSH_SCHED", popupId + " delay=120ms wait=" + waitSoFar + "ms "
+                    + VaaniLogger.describeText(formatted, isPasswordField));
             handler.postDelayed(() -> {
                 boolean hasIc = getCurrentInputConnection() != null;
-                VaaniLogger.popup("FLUSH_RUN", "hasIC=" + hasIc + " " + VaaniLogger.describeText(formatted, false));
+                long totalWait = enqueuedMs > 0L ? Math.max(0L, System.currentTimeMillis() - enqueuedMs) : -1L;
+                VaaniLogger.popup("FLUSH_RUN", popupId + " hasIC=" + hasIc + " totalWait=" + totalWait + "ms "
+                        + VaaniLogger.describeText(formatted, isPasswordField));
                 handleFinalVoiceResult(formatted, raw != null ? raw : formatted);
             }, 120);
         }
+    }
+
+    @Override
+    public void onWindowShown() {
+        super.onWindowShown();
+        VaaniLogger.ime("WINDOW_SHOW", "voicePanel=" + voicePanelVisible);
+    }
+
+    @Override
+    public void onWindowHidden() {
+        VaaniLogger.ime("WINDOW_HIDE", "listening=" + (voiceController != null && voiceController.isListening()));
+        super.onWindowHidden();
     }
 
     @Override
@@ -219,6 +260,7 @@ public class VaaniInputMethodService extends InputMethodService {
             voiceController.stop();
         }
         clearComposingPreview();
+        VaaniLogger.flush(300L);
         super.onFinishInputView(finishingInput);
     }
 
@@ -239,12 +281,14 @@ public class VaaniInputMethodService extends InputMethodService {
             capsLock = false;
             syncVoiceConfig();
             rebuildAll();
+            VaaniLogger.ime("SUBTYPE_LANG", "lang=" + langId);
             announceSmart("Language switched to " + LanguageProfile.getById(langId).getDisplayLabel());
         }
     }
 
     @Override
     public void onDestroy() {
+        VaaniLogger.ime("DESTROY", "VaaniInputMethodService destroying");
         dismissAltPopup();
         stopBackspaceRepeat();
         if (voiceController != null) {
@@ -253,6 +297,7 @@ public class VaaniInputMethodService extends InputMethodService {
         if (feedback != null) {
             feedback.release();
         }
+        VaaniLogger.flush(400L);
         super.onDestroy();
     }
 
@@ -995,12 +1040,17 @@ public class VaaniInputMethodService extends InputMethodService {
         composingActive = false;
         composingLeadingSpace = false;
 
-        VaaniLogger.text("COMMIT", "ok=" + commitOk
+        String commitDetails = "ok=" + commitOk
                 + " wasComposing=" + wasComposing
                 + " space=" + needsLeadingSpace
                 + " batch=" + beginOk + "/" + finishOk + "/" + endOk
                 + " before=" + beforeDebug
-                + " out=" + VaaniLogger.describeText(finalCommit, isPasswordField));
+                + " out=" + VaaniLogger.describeText(finalCommit, isPasswordField);
+        if (commitOk) {
+            VaaniLogger.text("COMMIT", commitDetails);
+        } else {
+            VaaniLogger.error("COMMIT_FAIL", commitDetails);
+        }
 
         undoStack.push(new UndoRecord(UndoType.COMMIT, finalCommit, finalCommit.length()));
         // Update Undo button in-place so TalkBack focus stays steady during long dictation
@@ -1141,6 +1191,9 @@ public class VaaniInputMethodService extends InputMethodService {
         intent.putExtra(VoiceCaptureActivity.EXTRA_PREFER_OFFLINE, prefs.isPreferOffline());
         intent.putExtra(VoiceCaptureActivity.EXTRA_AUTO_FORMATTING, prefs.isAutoPunctuation());
         intent.putExtra(VoiceCaptureActivity.EXTRA_SILENCE_MS, (long) prefs.getPauseToleranceMs());
+        VaaniLogger.popup("OPEN_FALLBACK", "locale=" + voiceController.getActiveLocale()
+                + " offline=" + prefs.isPreferOffline()
+                + " pauseMs=" + prefs.getPauseToleranceMs());
         try {
             startActivity(intent);
         } catch (RuntimeException e) {
@@ -1165,6 +1218,7 @@ public class VaaniInputMethodService extends InputMethodService {
         prefs.setActiveLanguage(langId);
         currentLayer = KeyLayer.ALPHA_NORMAL;
         capsLock = false;
+        VaaniLogger.ime("LANG_SWITCH", "lang=" + langId + " mode=" + prefs.getScriptMode().name());
         syncVoiceConfig();
         rebuildAll();
         feedback.vibrateKey(prefs.isHapticEnabled());
@@ -1275,6 +1329,8 @@ public class VaaniInputMethodService extends InputMethodService {
         if (voiceController != null && voiceController.isListening()) {
             voiceController.stop();
         }
+        VaaniLogger.ime("OPEN_LOG_VIEWER", "Flushing logs before launching LogActivity");
+        VaaniLogger.flush(350L);
         Intent intent = new Intent(this, LogActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
@@ -1537,9 +1593,10 @@ public class VaaniInputMethodService extends InputMethodService {
         }
 
         if (res.action != VoiceCommandProcessor.Action.COMMIT_TEXT) {
-            VaaniLogger.text("CMD", "action=" + res.action.name()
-                    + " lang=" + prefs.getActiveLanguage()
-                    + " input=" + VaaniLogger.describeText(formattedText, false));
+            VaaniLogger.text(res.action == VoiceCommandProcessor.Action.NONE ? "VOICE_NONE" : "CMD",
+                    "action=" + res.action.name()
+                            + " lang=" + prefs.getActiveLanguage()
+                            + " input=" + VaaniLogger.describeText(formattedText, isPasswordField));
         }
 
         switch (res.action) {
@@ -1547,9 +1604,9 @@ public class VaaniInputMethodService extends InputMethodService {
                 String deduped = dictationBuffer.deduplicateAndRecord(res.text);
                 VaaniLogger.text("PIPELINE", "lang=" + prefs.getActiveLanguage()
                         + " mode=" + prefs.getScriptMode().name()
-                        + " raw=" + VaaniLogger.describeText(formattedText, false)
-                        + " proc=" + VaaniLogger.describeText(res.text, false)
-                        + " dedup=" + VaaniLogger.describeText(deduped, false));
+                        + " raw=" + VaaniLogger.describeText(formattedText, isPasswordField)
+                        + " proc=" + VaaniLogger.describeText(res.text, isPasswordField)
+                        + " dedup=" + VaaniLogger.describeText(deduped, isPasswordField));
                 if (!deduped.isEmpty()) {
                     commitDictatedText(deduped);
                     feedback.playChunkCommitCue(prefs.isSoundCuesEnabled());
@@ -1557,7 +1614,8 @@ public class VaaniInputMethodService extends InputMethodService {
                         voicePreviewText.setText("✓ " + deduped);
                     }
                 } else {
-                    VaaniLogger.text("DEDUP_DROP", "Duplicate echo dropped: " + VaaniLogger.describeText(res.text, false));
+                    VaaniLogger.text("DEDUP_DROP", "Duplicate echo dropped: "
+                            + VaaniLogger.describeText(res.text, isPasswordField));
                     clearComposingPreview();
                 }
                 break;
@@ -1649,6 +1707,7 @@ public class VaaniInputMethodService extends InputMethodService {
         @Override
         public void onRescuePartial(String partialText) {
             if (partialText == null || partialText.trim().isEmpty()) return;
+            VaaniLogger.voice("RESCUE_DISPATCH", VaaniLogger.describeText(partialText, isPasswordField));
             handleFinalVoiceResult(partialText, partialText);
         }
 
@@ -1669,6 +1728,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onError(String message, boolean suggestPopupFallback) {
+            VaaniLogger.error("VOICE_UI_ERR", "popupFallback=" + suggestPopupFallback + " msg=" + message);
             clearComposingPreview();
             feedback.vibrateError(prefs.isHapticEnabled());
             feedback.playErrorCue(prefs.isSoundCuesEnabled());
@@ -1684,6 +1744,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onPermissionMissing() {
+            VaaniLogger.error("VOICE_UI_PERM", "Microphone permission missing; opening setup");
             clearComposingPreview();
             updateVoicePanelVisualState(false, "Microphone permission required. Opening VaaniKey setup…");
             updateMicButtonOnly();

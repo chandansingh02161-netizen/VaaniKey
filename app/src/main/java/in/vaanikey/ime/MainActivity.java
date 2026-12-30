@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        VaaniLogger.syncPrefs(prefs);
+        VaaniLogger.syncFromDisk(this);
         refreshAll();
     }
 
@@ -82,6 +82,7 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_RECORD_AUDIO) {
             refreshAll();
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            VaaniLogger.ime("PERM_RESULT", "RECORD_AUDIO granted=" + granted);
             Toast.makeText(this,
                     granted ? "Microphone permission granted!" : "Microphone permission is needed for voice typing.",
                     Toast.LENGTH_SHORT).show();
@@ -348,9 +349,17 @@ public class MainActivity extends Activity {
         // Logs summary
         int totalLogs = VaaniLogger.getTotalCount();
         int errLogs = VaaniLogger.getCount(DiagnosticLogBuffer.Category.ERROR);
-        logsRow.setSummary((prefs.isDiagnosticLoggingEnabled() ? "On" : "Paused")
-                + " • " + totalLogs + " entries"
-                + (errLogs > 0 ? " (" + errLogs + " errors)" : ""));
+        int crashLogs = VaaniLogger.getCount(DiagnosticLogBuffer.Category.CRASH);
+        boolean hasCrashFile = VaaniLogger.hasCrashReport();
+        StringBuilder logSum = new StringBuilder();
+        logSum.append(prefs.isDiagnosticLoggingEnabled() ? "On" : "Paused")
+                .append(" • ").append(totalLogs).append(" entries");
+        if (crashLogs > 0 || hasCrashFile) {
+            logSum.append(" • CRASH saved");
+        } else if (errLogs > 0) {
+            logSum.append(" (").append(errLogs).append(" errors)");
+        }
+        logsRow.setSummary(logSum.toString());
 
         // Updates summary
         String curVer = AppUpdater.getCurrentVersionName(this);

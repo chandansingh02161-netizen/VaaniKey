@@ -94,7 +94,8 @@ public class SettingsCategoryActivity extends Activity {
             float[] scores = (data != null)
                     ? data.getFloatArrayExtra(RecognizerIntent.EXTRA_CONFIDENCE_SCORES)
                     : null;
-            VaaniLogger.popup("TEST_RESULT", "resultCode=" + resultCode
+            VaaniLogger.popup("TEST_RESULT", "result=" + VoiceCaptureActivity.describeResultCode(resultCode)
+                    + " hasData=" + (data != null)
                     + " candidates=" + VaaniLogger.describeCandidates(results, scores, false));
 
             if (resultCode == RESULT_OK && results != null && !results.isEmpty() && results.get(0) != null) {

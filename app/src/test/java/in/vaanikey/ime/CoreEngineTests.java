@@ -269,18 +269,23 @@ public final class CoreEngineTests {
 
     private static void testDiagnosticLogBuffer() {
         DiagnosticLogBuffer buf = new DiagnosticLogBuffer(50);
-        buf.add(DiagnosticLogBuffer.Category.VOICE, "SESSION_START", "#1 T0:full locale=hi-IN");
-        buf.add(DiagnosticLogBuffer.Category.ERROR, "VOICE_ERR", "Speech engine busy (8)");
-        buf.add(DiagnosticLogBuffer.Category.TEXT, "COMMIT", "ok=true out=\"नमस्ते\" (len=6)");
+        DiagnosticLogBuffer.Entry e1 = buf.add(DiagnosticLogBuffer.Category.VOICE, "SESSION_START", "main", "C1-S1 T0:full locale=hi-IN");
+        DiagnosticLogBuffer.Entry e2 = buf.add(DiagnosticLogBuffer.Category.ERROR, "VOICE_ERR", "main", "Speech engine busy (8)");
+        DiagnosticLogBuffer.Entry e3 = buf.add(DiagnosticLogBuffer.Category.TEXT, "COMMIT", "main", "ok=true out=\"नमस्ते\" (len=6)");
+        DiagnosticLogBuffer.Entry e4 = buf.add(DiagnosticLogBuffer.Category.CRASH, "UNCAUGHT", "worker-1", "NullPointerException\nline2");
 
-        assertEquals("Total entries", 3, buf.size());
+        assertEquals("Total entries", 4, buf.size());
         assertEquals("Error count", 1, buf.countByCategory(DiagnosticLogBuffer.Category.ERROR));
+        assertEquals("Crash count", 1, buf.countByCategory(DiagnosticLogBuffer.Category.CRASH));
         assertEquals("Voice filter count", 1, buf.getEntries(DiagnosticLogBuffer.Category.VOICE, true).size());
+        assertTrue("Monotonic seq assigned", e1.seq < e2.seq && e2.seq < e3.seq && e3.seq < e4.seq);
+        assertTrue("Full timestamp includes date", e1.timeText.matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}"));
+        assertTrue("Newline sanitized inside crash message", !e4.message.contains("\n"));
 
         // Newest-first ordering check
         List<DiagnosticLogBuffer.Entry> newest = buf.getEntries(DiagnosticLogBuffer.Category.ALL, true);
-        assertEquals("Newest entry first", "COMMIT", newest.get(0).tag);
-        assertEquals("Oldest entry last", "SESSION_START", newest.get(2).tag);
+        assertEquals("Newest entry first", "UNCAUGHT", newest.get(0).tag);
+        assertEquals("Oldest entry last", "SESSION_START", newest.get(3).tag);
 
         // Password redaction and text-disabled redaction
         assertEquals("Password redacted", "[REDACTED:password]",
@@ -297,25 +302,59 @@ public final class CoreEngineTests {
         assertTrue("Candidates contain #0", candStr.contains("#0=\"मुझे घर जाना है\" (len=15) conf=0.92"));
         assertTrue("Candidates contain #1", candStr.contains("#1=\"मुझे घर जाना\" (len=12) conf=0.71"));
 
-        // Line formatting and round-trip parsing
-        String line = newest.get(1).formatLine();
+        // New v1.3.3 line formatting and round-trip parsing (preserves seq, timestampMs, thread)
+        String line = e2.formatLine();
         DiagnosticLogBuffer.Entry parsed = DiagnosticLogBuffer.parseLine(line);
-        assertTrue("Parsed entry not null", parsed != null);
+        assertTrue("Parsed v1.3.3 entry not null", parsed != null);
+        assertEquals("Parsed seq", e2.seq, parsed.seq);
+        assertEquals("Parsed timestampMs exact", e2.timestampMs, parsed.timestampMs);
         assertEquals("Parsed category", DiagnosticLogBuffer.Category.ERROR, parsed.category);
         assertEquals("Parsed tag", "VOICE_ERR", parsed.tag);
+        assertEquals("Parsed thread", "main", parsed.thread);
         assertEquals("Parsed message", "Speech engine busy (8)", parsed.message);
 
-        // Bounded ring buffer evicts oldest entries
+        // Backward-compatible parsing of legacy v1.3.0 line format
+        String legacyLine = "[14:22:05.123] [VOICE/READY] #1 +210ms T0:full";
+        DiagnosticLogBuffer.Entry legacy = DiagnosticLogBuffer.parseLine(legacyLine);
+        assertTrue("Parsed legacy entry not null", legacy != null);
+        assertEquals("Legacy timeText preserved", "14:22:05.123", legacy.timeText);
+        assertEquals("Legacy category", DiagnosticLogBuffer.Category.VOICE, legacy.category);
+        assertEquals("Legacy tag", "READY", legacy.tag);
+        assertEquals("Legacy message", "#1 +210ms T0:full", legacy.message);
+
+        // Sequence continuity after loading persisted high seq entry
+        DiagnosticLogBuffer reloaded = new DiagnosticLogBuffer(50);
+        reloaded.addParsed(new DiagnosticLogBuffer.Entry(
+                42L, 1700000000000L, "2026-12-29 10:00:00.000",
+                DiagnosticLogBuffer.Category.VOICE, "READY", "main", "ok"));
+        DiagnosticLogBuffer.Entry afterReload = reloaded.add(
+                DiagnosticLogBuffer.Category.TEXT, "COMMIT", "main", "next");
+        assertEquals("Seq continues monotonically past reloaded entry", 43L, afterReload.seq);
+
+        // Out-of-order seq insertion still sorts deterministically by seq
+        reloaded.addParsed(new DiagnosticLogBuffer.Entry(
+                10L, 1700000000000L, "2026-12-29 10:00:00.000",
+                DiagnosticLogBuffer.Category.IME, "CREATE", "main", "earlier"));
+        List<DiagnosticLogBuffer.Entry> ordered = reloaded.getEntries(DiagnosticLogBuffer.Category.ALL, false);
+        assertEquals("Oldest seq first despite insert order", 10L, ordered.get(0).seq);
+        assertEquals("Newest seq last", 43L, ordered.get(2).seq);
+
+        // Bounded ring buffer evicts oldest entries and tracks droppedCount
         for (int i = 0; i < 60; i++) {
             buf.add(DiagnosticLogBuffer.Category.IME, "EVT", "msg-" + i);
         }
         assertEquals("Buffer stays bounded at max 50", 50, buf.size());
+        assertEquals("Dropped count tracks evictions", 14L, buf.getDroppedCount());
         assertEquals("Newest retained", "msg-59", buf.getEntries(DiagnosticLogBuffer.Category.ALL, true).get(0).message);
 
-        // Report contains header and entries
+        // Report contains header, ordering metadata, and oldest->newest entries
         String report = buf.formatReport("HEADER", DiagnosticLogBuffer.Category.IME);
         assertTrue("Report has header", report.startsWith("HEADER\n"));
-        assertTrue("Report has entry", report.contains("[IME/EVT] msg-59"));
+        assertTrue("Report notes oldest->newest order", report.contains("order=oldest->newest"));
+        assertTrue("Report contains evicted count", report.contains("evicted=14"));
+        assertTrue("Report has entry", report.contains("[IME/EVT] [main] msg-59"));
+        assertTrue("Oldest IME entry precedes newest IME entry",
+                report.indexOf("msg-10") < report.indexOf("msg-59"));
     }
 
     private static void checkCmd(

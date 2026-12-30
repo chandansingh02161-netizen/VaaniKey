@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.TypedValue;
@@ -22,23 +23,39 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * TalkBack-accessible local diagnostic log viewer.
- * Helps investigate voice typing, script separation, punctuation, and
- * InputConnection text-commit issues directly on the user's device.
+ * TalkBack-accessible local diagnostic log viewer (v1.3.3).
+ *
+ * - Syncs and flushes logs from disk before rendering/exporting.
+ * - Shows saved crash report card prominently when a crash occurred.
+ * - Shares untruncated UTF-8 .txt files via LogExportProvider (zero Binder limit truncation).
+ * - Supports Save File via Storage Access Framework (ACTION_CREATE_DOCUMENT).
+ * - Prompts Full vs Filtered when a non-ALL filter is active so context is never lost.
+ * - Guards Clipboard Copy against Android's Binder transaction limit.
  */
 public class LogActivity extends Activity {
 
+    private static final int REQ_SAVE_LOG = 5101;
+    private static final int MAX_CLIPBOARD_BYTES = 180 * 1024;
+
     private VaaniPrefs prefs;
     private DiagnosticLogBuffer.Category activeFilter = DiagnosticLogBuffer.Category.ALL;
+    private DiagnosticLogBuffer.Category pendingSaveFilter = DiagnosticLogBuffer.Category.ALL;
 
     private TextView summaryText;
+    private LinearLayout crashCard;
+    private TextView crashBodyText;
     private LinearLayout filterRow;
     private LinearLayout entriesContainer;
     private Button copyBtn;
     private Button shareBtn;
+    private Button saveBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,6 +63,7 @@ public class LogActivity extends Activity {
         prefs = new VaaniPrefs(this);
         VaaniLogger.init(this);
         buildUi();
+        VaaniLogger.syncFromDisk(this);
         refreshView();
     }
 
@@ -53,7 +71,31 @@ public class LogActivity extends Activity {
     protected void onResume() {
         super.onResume();
         VaaniLogger.syncPrefs(prefs);
+        VaaniLogger.syncFromDisk(this);
         refreshView();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SAVE_LOG && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            String report = VaaniLogger.buildFullReport(this, pendingSaveFilter);
+            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                if (os == null) {
+                    throw new IOException("Could not open output stream");
+                }
+                os.write(report.getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                Toast.makeText(this, "Full log saved successfully!", Toast.LENGTH_SHORT).show();
+                if (saveBtn != null) {
+                    saveBtn.announceForAccessibility("Diagnostic log file saved.");
+                }
+            } catch (IOException | SecurityException e) {
+                VaaniLogger.error("LOG_SAVE_ERR", "SAF save failed: " + e.getMessage());
+                Toast.makeText(this, "Could not save log: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private void buildUi() {
@@ -75,12 +117,32 @@ public class LogActivity extends Activity {
         headerCard.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("100% local on your phone • Never uploaded • Password fields are always redacted. Share this log to diagnose typing or voice issues.");
+        subtitle.setText("100% local • Includes voice timeline, errors & crash report • Password fields redacted. Share or Save sends a complete untruncated text file.");
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         subtitle.setTextColor(Color.parseColor("#E0F2F7"));
         subtitle.setPadding(0, dp(4), 0, 0);
         headerCard.addView(subtitle);
         root.addView(headerCard, cardLp());
+
+        // Saved Crash Report card (shown only when vaanikey_crash.log exists)
+        crashCard = makeCard(Color.parseColor("#FEF2F2"), Color.parseColor("#DC2626"));
+        TextView crashTitle = new TextView(this);
+        crashTitle.setText("⚠ Saved Crash Report (क्रैश रिपोर्ट)");
+        crashTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        crashTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        crashTitle.setTextColor(Color.parseColor("#991B1B"));
+        setHeading(crashTitle);
+        crashCard.addView(crashTitle);
+
+        crashBodyText = new TextView(this);
+        crashBodyText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        crashBodyText.setTypeface(Typeface.MONOSPACE);
+        crashBodyText.setTextColor(Color.parseColor("#7F1D1D"));
+        crashBodyText.setTextIsSelectable(true);
+        crashBodyText.setPadding(0, dp(6), 0, 0);
+        crashCard.addView(crashBodyText);
+        crashCard.setVisibility(View.GONE);
+        root.addView(crashCard, cardLp());
 
         // Controls card
         LinearLayout controlsCard = makeCard(Color.WHITE, Color.parseColor("#D0DCE2"));
@@ -112,34 +174,44 @@ public class LogActivity extends Activity {
         summaryText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         summaryText.setTypeface(Typeface.MONOSPACE);
         summaryText.setTextColor(Color.parseColor("#334E58"));
+        summaryText.setTextIsSelectable(true);
         summaryText.setPadding(dp(8), dp(8), dp(8), dp(8));
         summaryText.setBackground(roundedBox(Color.parseColor("#F1F5F7"), Color.parseColor("#CFDCE2"), 8, 1));
         controlsCard.addView(summaryText, matchWrapMargin(0, dp(6), 0, dp(10)));
 
-        // Action Buttons Row 1: Copy + Share
+        // Action Buttons Row 1: Share File + Save File
         LinearLayout actions1 = new LinearLayout(this);
         actions1.setOrientation(LinearLayout.HORIZONTAL);
-        copyBtn = primaryBtn("Copy Log", "Copy full diagnostic log to clipboard", v -> copyFullLog());
-        shareBtn = secondaryBtn("Share Log", "Share diagnostic log via WhatsApp, Gmail, or another app", v -> shareFullLog());
-        actions1.addView(copyBtn, weightLp(1f, 0, dp(4)));
-        actions1.addView(shareBtn, weightLp(1f, dp(4), 0));
+        shareBtn = primaryBtn("Share Log File", "Share full diagnostic log file via WhatsApp, Gmail, or another app",
+                v -> chooseScopeAndRun("Share", this::shareLogWithScope));
+        saveBtn = secondaryBtn("Save File", "Save full diagnostic log as a text file to device storage",
+                v -> chooseScopeAndRun("Save", this::saveLogWithScope));
+        actions1.addView(shareBtn, weightLp(1f, 0, dp(4)));
+        actions1.addView(saveBtn, weightLp(1f, dp(4), 0));
         controlsCard.addView(actions1, matchWrapMargin(0, 0, 0, dp(6)));
 
-        // Action Buttons Row 2: Refresh + Clear
+        // Action Buttons Row 2: Copy + Refresh + Clear
         LinearLayout actions2 = new LinearLayout(this);
         actions2.setOrientation(LinearLayout.HORIZONTAL);
-        Button refreshBtn = secondaryBtn("Refresh", "Reload latest log entries", v -> refreshView());
-        Button clearBtn = dangerBtn("Clear Log", "Delete all stored diagnostic log entries", v -> confirmClear());
-        actions2.addView(refreshBtn, weightLp(1f, 0, dp(4)));
-        actions2.addView(clearBtn, weightLp(1f, dp(4), 0));
+        copyBtn = secondaryBtn("Copy", "Copy diagnostic log to clipboard",
+                v -> chooseScopeAndRun("Copy", this::copyLogWithScope));
+        Button refreshBtn = secondaryBtn("Refresh", "Flush and reload latest log entries from disk", v -> {
+            VaaniLogger.syncFromDisk(this);
+            refreshView();
+            Toast.makeText(this, "Logs refreshed", Toast.LENGTH_SHORT).show();
+        });
+        Button clearBtn = dangerBtn("Clear", "Delete all stored diagnostic logs and crash report", v -> confirmClear());
+        actions2.addView(copyBtn, weightLp(1f, 0, dp(3)));
+        actions2.addView(refreshBtn, weightLp(1f, dp(3), dp(3)));
+        actions2.addView(clearBtn, weightLp(1f, dp(3), 0));
         controlsCard.addView(actions2, matchWrap());
 
         root.addView(controlsCard, cardLp());
 
         // Filter chips row
         TextView filterLabel = new TextView(this);
-        filterLabel.setText("Filter Entries (newest first):");
-        filterLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        filterLabel.setText("Filter Entries (view newest first • file is oldest → newest):");
+        filterLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         filterLabel.setTypeface(Typeface.DEFAULT_BOLD);
         filterLabel.setTextColor(Color.parseColor("#122026"));
         filterLabel.setPadding(dp(2), dp(4), 0, dp(6));
@@ -163,13 +235,35 @@ public class LogActivity extends Activity {
         setContentView(outerScroll);
     }
 
+    private interface ScopeAction {
+        void run(DiagnosticLogBuffer.Category scope);
+    }
+
+    private void chooseScopeAndRun(String actionLabel, ScopeAction action) {
+        if (activeFilter == DiagnosticLogBuffer.Category.ALL) {
+            action.run(DiagnosticLogBuffer.Category.ALL);
+            return;
+        }
+        String[] options = {
+                "Full Log — ALL (" + VaaniLogger.getTotalCount() + " entries, recommended)",
+                "Filtered Only — " + activeFilter.name() + " (" + VaaniLogger.getCount(activeFilter) + " entries)"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(actionLabel + " which entries?")
+                .setItems(options, (d, which) -> action.run(
+                        which == 0 ? DiagnosticLogBuffer.Category.ALL : activeFilter))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void rebuildFilterChips() {
         filterRow.removeAllViews();
         DiagnosticLogBuffer.Category[] cats = {
                 DiagnosticLogBuffer.Category.ALL,
+                DiagnosticLogBuffer.Category.CRASH,
+                DiagnosticLogBuffer.Category.ERROR,
                 DiagnosticLogBuffer.Category.VOICE,
                 DiagnosticLogBuffer.Category.TEXT,
-                DiagnosticLogBuffer.Category.ERROR,
                 DiagnosticLogBuffer.Category.POPUP,
                 DiagnosticLogBuffer.Category.IME
         };
@@ -183,10 +277,13 @@ public class LogActivity extends Activity {
             chip.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             chip.setMinHeight(dp(44));
             chip.setPadding(dp(12), dp(2), dp(12), dp(2));
-            chip.setTextColor(selected ? Color.WHITE : Color.parseColor("#0F5C6E"));
+            int accent = (cat == DiagnosticLogBuffer.Category.CRASH || cat == DiagnosticLogBuffer.Category.ERROR)
+                    ? Color.parseColor("#B91C1C")
+                    : Color.parseColor("#0F5C6E");
+            chip.setTextColor(selected ? Color.WHITE : accent);
             chip.setBackground(roundedBox(
-                    selected ? Color.parseColor("#0F5C6E") : Color.WHITE,
-                    selected ? Color.parseColor("#093E4A") : Color.parseColor("#9DB4BF"),
+                    selected ? accent : Color.WHITE,
+                    selected ? accent : Color.parseColor("#9DB4BF"),
                     18, 1));
             chip.setSelected(selected);
             chip.setContentDescription(cat.name() + " filter, " + count + " entries" + (selected ? ", selected" : ""));
@@ -203,6 +300,18 @@ public class LogActivity extends Activity {
 
     private void refreshView() {
         summaryText.setText(VaaniLogger.buildDeviceHeader(this));
+
+        String crashText = VaaniLogger.getCrashReportText();
+        if (!crashText.isEmpty()) {
+            crashCard.setVisibility(View.VISIBLE);
+            String preview = crashText.length() > 3500
+                    ? crashText.substring(0, 3500) + "\n…(Share/Save File for full stack trace)"
+                    : crashText.trim();
+            crashBodyText.setText(preview);
+        } else {
+            crashCard.setVisibility(View.GONE);
+        }
+
         rebuildFilterChips();
 
         entriesContainer.removeAllViews();
@@ -212,7 +321,7 @@ public class LogActivity extends Activity {
             LinearLayout emptyCard = makeCard(Color.WHITE, Color.parseColor("#D0DCE2"));
             TextView empty = new TextView(this);
             empty.setText("No log entries yet for " + activeFilter.name()
-                    + ".\n\nUse the keyboard voice mic or Popup Mic, then tap Refresh to inspect every step (partial text, final candidates, script separation, punctuation, commit result, and errors).");
+                    + ".\n\nUse the keyboard voice mic or Popup Mic, then tap Refresh to inspect every step (state transitions, audio RMS summary, partial text, final candidates, script separation, commit result, errors, and crashes).");
             empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             empty.setTextColor(Color.parseColor("#4A606A"));
             emptyCard.addView(empty);
@@ -220,13 +329,11 @@ public class LogActivity extends Activity {
             return;
         }
 
-        // Render up to 150 newest entries in UI for smooth scrolling & TalkBack speed;
-        // Copy / Share always includes the full buffer (up to 600 entries).
         int maxUi = Math.min(entries.size(), 150);
         if (entries.size() > maxUi) {
             TextView notice = new TextView(this);
             notice.setText("Showing latest " + maxUi + " of " + entries.size()
-                    + " entries. Use Copy Log or Share Log for all " + entries.size() + ".");
+                    + " entries. Use Share Log File or Save File for all " + entries.size() + ".");
             notice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             notice.setTextColor(Color.parseColor("#546E7A"));
             notice.setPadding(dp(2), 0, 0, dp(6));
@@ -236,7 +343,8 @@ public class LogActivity extends Activity {
         for (int i = 0; i < maxUi; i++) {
             DiagnosticLogBuffer.Entry e = entries.get(i);
             int strokeColor = colorForCategory(e.category);
-            int bgColor = (e.category == DiagnosticLogBuffer.Category.ERROR)
+            int bgColor = (e.category == DiagnosticLogBuffer.Category.ERROR
+                    || e.category == DiagnosticLogBuffer.Category.CRASH)
                     ? Color.parseColor("#FFF5F5")
                     : Color.WHITE;
 
@@ -246,7 +354,7 @@ public class LogActivity extends Activity {
             row.setBackground(roundedBox(bgColor, strokeColor, 8, 1));
 
             TextView meta = new TextView(this);
-            meta.setText(e.timeText + "  •  " + e.category.name() + " / " + e.tag);
+            meta.setText(e.timeText + "  •  #" + e.seq + "  •  " + e.category.name() + " / " + e.tag + "  [" + e.thread + "]");
             meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             meta.setTypeface(Typeface.DEFAULT_BOLD);
             meta.setTextColor(strokeColor);
@@ -268,41 +376,93 @@ public class LogActivity extends Activity {
         }
     }
 
-    private void copyFullLog() {
-        String report = VaaniLogger.buildFullReport(this, activeFilter);
+    private void copyLogWithScope(DiagnosticLogBuffer.Category scope) {
+        String report = VaaniLogger.buildFullReport(this, scope);
+        byte[] utf8 = report.getBytes(StandardCharsets.UTF_8);
+        boolean truncated = false;
+        if (utf8.length > MAX_CLIPBOARD_BYTES) {
+            // Keep the newest tail within Android's safe Binder clipboard limit
+            int approxChars = MAX_CLIPBOARD_BYTES / 2;
+            int start = Math.max(0, report.length() - approxChars);
+            int nl = report.indexOf('\n', start);
+            if (nl > start && nl + 1 < report.length()) {
+                start = nl + 1;
+            }
+            report = "[NOTE: Log exceeded clipboard limit; showing latest entries only. Use Share Log File or Save File for the complete log.]\n\n"
+                    + report.substring(start);
+            truncated = true;
+        }
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("VaaniKey Diagnostic Log", report));
-            Toast.makeText(this,
-                    "Copied " + VaaniLogger.getCount(activeFilter) + " log entries!",
-                    Toast.LENGTH_SHORT).show();
-            if (copyBtn != null) {
-                copyBtn.announceForAccessibility("Diagnostic log copied to clipboard.");
+            try {
+                cm.setPrimaryClip(ClipData.newPlainText("VaaniKey Diagnostic Log", report));
+                String msg = truncated
+                        ? "Copied latest entries (use Share/Save File for full log)"
+                        : ("Copied " + VaaniLogger.getCount(scope) + " log entries (" + scope.name() + ")!");
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                if (copyBtn != null) {
+                    copyBtn.announceForAccessibility(msg);
+                }
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "Clipboard too large. Use Share Log File or Save File.", Toast.LENGTH_LONG).show();
             }
         }
     }
 
-    private void shareFullLog() {
-        String report = VaaniLogger.buildFullReport(this, activeFilter);
-        Intent send = new Intent(Intent.ACTION_SEND);
-        send.setType("text/plain");
-        send.putExtra(Intent.EXTRA_SUBJECT, "VaaniKey Diagnostic Log");
-        send.putExtra(Intent.EXTRA_TEXT, report);
+    private void shareLogWithScope(DiagnosticLogBuffer.Category scope) {
         try {
-            startActivity(Intent.createChooser(send, "Share VaaniKey Log"));
+            File exported = VaaniLogger.exportReportToFile(this, scope);
+            Uri uri = LogExportProvider.getUriForLog(exported);
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, "VaaniKey Diagnostic Log (" + exported.getName() + ")");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.setClipData(ClipData.newUri(getContentResolver(), "VaaniKey Log", uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "Share VaaniKey Log File"));
+        } catch (IOException | RuntimeException e) {
+            VaaniLogger.error("LOG_SHARE_ERR", "File share failed, falling back to text: " + e.getMessage());
+            String report = VaaniLogger.buildFullReport(this, scope);
+            if (report.length() > 80_000) {
+                report = "[NOTE: Truncated fallback — use Save File for complete log]\n"
+                        + report.substring(report.length() - 80_000);
+            }
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, "VaaniKey Diagnostic Log");
+            send.putExtra(Intent.EXTRA_TEXT, report);
+            try {
+                startActivity(Intent.createChooser(send, "Share VaaniKey Log"));
+            } catch (RuntimeException e2) {
+                Toast.makeText(this, "Could not share log: " + e2.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void saveLogWithScope(DiagnosticLogBuffer.Category scope) {
+        pendingSaveFilter = scope;
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        create.addCategory(Intent.CATEGORY_OPENABLE);
+        create.setType("text/plain");
+        create.putExtra(Intent.EXTRA_TITLE, VaaniLogger.buildSuggestedExportName(scope));
+        try {
+            startActivityForResult(create, REQ_SAVE_LOG);
         } catch (RuntimeException e) {
-            Toast.makeText(this, "Could not share log: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "No file saver available: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
     private void confirmClear() {
         new AlertDialog.Builder(this)
-                .setTitle("Clear Diagnostic Logs?")
-                .setMessage("This will delete all saved log entries from your device.")
-                .setPositiveButton("Clear", (d, w) -> {
+                .setTitle("Clear Logs & Crash Report?")
+                .setMessage("This will permanently delete all saved diagnostic log entries, the saved crash report, and exported log files from your device.")
+                .setPositiveButton("Clear All", (d, w) -> {
                     VaaniLogger.clear(this);
-                    Toast.makeText(this, "Logs cleared", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Logs and crash report cleared", Toast.LENGTH_SHORT).show();
                     refreshView();
+                    if (summaryText != null) {
+                        summaryText.announceForAccessibility("Diagnostic logs and crash report cleared.");
+                    }
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -310,6 +470,7 @@ public class LogActivity extends Activity {
 
     private int colorForCategory(DiagnosticLogBuffer.Category cat) {
         switch (cat) {
+            case CRASH: return Color.parseColor("#991B1B");
             case ERROR: return Color.parseColor("#B91C1C");
             case VOICE: return Color.parseColor("#0F5C6E");
             case TEXT: return Color.parseColor("#15803D");

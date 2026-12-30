@@ -83,6 +83,13 @@
             android:exported="false"
             android:grantUriPermissions="true" />
 
+        <!-- Read-only ContentProvider for sharing full untruncated diagnostic logs -->
+        <provider
+            android:name=".LogExportProvider"
+            android:authorities="in.vaanikey.ime.logprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- System Input Method Service (VaaniKey Multilingual Voice Keyboard) -->
         <service
             android:name=".VaaniInputMethodService"
