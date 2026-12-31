@@ -56,6 +56,7 @@ public final class VaaniPrefs {
     private static final String KEY_AUTO_CAPITALIZE = "auto_capitalize";
     private static final String KEY_USE_VOICE_TYPING = "use_voice_typing";
     private static final String KEY_MULTILINGUAL_TYPING = "multilingual_typing";
+    private static final String KEY_SHOW_LANG_SWITCH_KEY = "show_lang_switch_key";
     private static final String KEY_LANG_LAYOUT_PREFIX = "lang_layout_";
 
     private final SharedPreferences prefs;
@@ -65,7 +66,7 @@ public final class VaaniPrefs {
     }
 
     public String getActiveLanguage() {
-        return prefs.getString(KEY_ACTIVE_LANG, "hi");
+        return prefs.getString(KEY_ACTIVE_LANG, "en");
     }
 
     public void setActiveLanguage(String langId) {
@@ -73,7 +74,7 @@ public final class VaaniPrefs {
     }
 
     public List<String> getEnabledLanguages() {
-        String raw = prefs.getString(KEY_ENABLED_LANGS, "hi,en,mr");
+        String raw = prefs.getString(KEY_ENABLED_LANGS, "en,hi");
         List<String> result = new ArrayList<>();
         if (raw != null && !raw.trim().isEmpty()) {
             for (String part : raw.split(",")) {
@@ -388,6 +389,14 @@ public final class VaaniPrefs {
 
     public void setMultilingualTyping(boolean value) {
         prefs.edit().putBoolean(KEY_MULTILINGUAL_TYPING, value).apply();
+    }
+
+    public boolean isShowLanguageSwitchKey() {
+        return prefs.getBoolean(KEY_SHOW_LANG_SWITCH_KEY, true);
+    }
+
+    public void setShowLanguageSwitchKey(boolean value) {
+        prefs.edit().putBoolean(KEY_SHOW_LANG_SWITCH_KEY, value).apply();
     }
 
     public String getLanguageLayout(String langId) {

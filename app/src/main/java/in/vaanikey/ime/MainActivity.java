@@ -108,7 +108,7 @@ public class MainActivity extends Activity {
         titleCol.setOrientation(LinearLayout.VERTICAL);
 
         TextView appTitle = new TextView(this);
-        appTitle.setText("VaaniKey");
+        appTitle.setText("Settings");
         appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
         appTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         appTitle.setTextColor(t.textPrimary);
@@ -116,7 +116,7 @@ public class MainActivity extends Activity {
         titleCol.addView(appTitle);
 
         TextView appSub = new TextView(this);
-        appSub.setText("Accessible multilingual voice keyboard");
+        appSub.setText("VaaniKey");
         appSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         appSub.setTextColor(t.textSecondary);
         titleCol.addView(appSub);
@@ -142,7 +142,7 @@ public class MainActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(0, SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 28));
 
-        // Smart compact Setup Banner
+        // Smart compact Setup Banner (hidden completely once all 3 steps are done, like Gboard)
         setupBannerCard = SettingsUi.contentCard(this);
         setupHeadline = new TextView(this);
         setupHeadline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -182,11 +182,10 @@ public class MainActivity extends Activity {
         setupBannerCard.addView(setupStepsContainer);
         content.addView(setupBannerCard, SettingsUi.cardMargins(this));
 
-        // ─── Section 1: Settings (exact Gboard category order) ──────────────
-        content.addView(SettingsUi.groupHeader(this, "Settings"));
+        // ─── Exact Gboard Settings category order ───────────────────────────
         LinearLayout settingsGroup = SettingsUi.groupCard(this);
 
-        languagesRow = SettingsUi.navRow(this, "अ", "Languages", "",
+        languagesRow = SettingsUi.navRow(this, "🌐", "Languages", "",
                 v -> startActivity(new Intent(this, LanguagesActivity.class)));
         settingsGroup.addView(languagesRow.root);
         settingsGroup.addView(SettingsUi.divider(this));
@@ -222,33 +221,28 @@ public class MainActivity extends Activity {
 
         content.addView(settingsGroup, SettingsUi.cardMargins(this));
 
-        // ─── Section 2: Tools & Diagnostics ─────────────────────────────────
-        content.addView(SettingsUi.groupHeader(this, "Tools & diagnostics"));
-        LinearLayout toolsGroup = SettingsUi.groupCard(this);
+        // ─── Tools, Logs & Updates ──────────────────────────────────────────
+        content.addView(SettingsUi.groupHeader(this, "Advanced"));
+        LinearLayout aboutGroup = SettingsUi.groupCard(this);
 
         testRow = SettingsUi.navRow(this, "⌨", "Test keyboard",
-                "Try typing, voice input, and multi-script separation",
+                "Try typing and voice input",
                 v -> openCategory(SettingsCategoryActivity.CAT_TEST_PAD));
-        toolsGroup.addView(testRow.root);
-        toolsGroup.addView(SettingsUi.divider(this));
+        aboutGroup.addView(testRow.root);
+        aboutGroup.addView(SettingsUi.divider(this));
 
         logsRow = SettingsUi.navRow(this, "📋", "Diagnostic logs", "",
                 v -> startActivity(new Intent(this, LogActivity.class)));
-        toolsGroup.addView(logsRow.root);
-
-        content.addView(toolsGroup, SettingsUi.cardMargins(this));
-
-        // ─── Section 3: Updates & About ─────────────────────────────────────
-        content.addView(SettingsUi.groupHeader(this, "Updates & about"));
-        LinearLayout aboutGroup = SettingsUi.groupCard(this);
+        aboutGroup.addView(logsRow.root);
+        aboutGroup.addView(SettingsUi.divider(this));
 
         updatesRow = SettingsUi.navRow(this, "↻", "App updates", "",
                 v -> openCategory(SettingsCategoryActivity.CAT_UPDATES));
         aboutGroup.addView(updatesRow.root);
         aboutGroup.addView(SettingsUi.divider(this));
 
-        aboutRow = SettingsUi.navRow(this, "i", "About VaaniKey",
-                "Privacy-first • 100% local logs • Zero ads",
+        aboutRow = SettingsUi.navRow(this, "i", "About",
+                "Version, privacy & licenses",
                 v -> showAboutDialog());
         aboutGroup.addView(aboutRow.root);
 
@@ -279,13 +273,10 @@ public class MainActivity extends Activity {
         boolean imeSelected = isVaaniKeySelected();
 
         if (micGranted && imeEnabled && imeSelected) {
-            setupBannerCard.setBackground(SettingsUi.roundedBox(
-                    this, t.okBg, t.okBorder, 20, 1));
-            setupHeadline.setText("VaaniKey is ready ✓  •  Active keyboard & microphone enabled");
-            setupHeadline.setTextColor(t.okText);
-            setupStepsContainer.setVisibility(View.GONE);
+            setupBannerCard.setVisibility(View.GONE);
             return;
         }
+        setupBannerCard.setVisibility(View.VISIBLE);
 
         setupBannerCard.setBackground(SettingsUi.roundedBox(
                 this, t.warnBg, t.warnBorder, 20, 1));

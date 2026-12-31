@@ -51,7 +51,7 @@ public class LanguagesActivity extends Activity {
 
         shell.addView(SettingsUi.buildTopBar(this,
                 "Languages",
-                LanguageProfile.getAll().size() + " keyboards available • All 22 Indian languages"),
+                ""),
                 SettingsUi.matchWrap());
 
         ScrollView scroll = new ScrollView(this);
@@ -59,10 +59,9 @@ public class LanguagesActivity extends Activity {
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 28));
+        body.setPadding(0, SettingsUi.dp(this, 6), 0, SettingsUi.dp(this, 28));
 
         // Enabled keyboards (Gboard top list)
-        body.addView(SettingsUi.groupHeader(this, "Your keyboards"));
         enabledListContainer = SettingsUi.groupCard(this);
         body.addView(enabledListContainer, SettingsUi.cardMargins(this));
 
@@ -76,18 +75,31 @@ public class LanguagesActivity extends Activity {
                 SettingsUi.matchWrap());
         body.addView(addWrap, SettingsUi.matchWrap());
 
-        // Multilingual & Script Separation settings
-        body.addView(SettingsUi.groupHeader(this, "Multilingual & mixed script"));
+        // Multilingual typing section
+        body.addView(SettingsUi.groupHeader(this, "Multilingual typing"));
+        LinearLayout multiCard = SettingsUi.groupCard(this);
+        multiCard.addView(SettingsUi.switchRow(this,
+                "Multilingual typing",
+                "Allow mixed-script typing and paired English voice hints",
+                prefs.isMultilingualTyping(), prefs::setMultilingualTyping));
+        multiCard.addView(SettingsUi.fullDivider(this));
+        multiCard.addView(SettingsUi.switchRow(this,
+                "Use Purna Viram (।) for Indic scripts",
+                "Use । instead of . when typing in Hindi and Indic languages",
+                prefs.isUsePurnaViram(), prefs::setUsePurnaViram));
+        body.addView(multiCard, SettingsUi.cardMargins(this));
+
+        body.addView(SettingsUi.groupHeader(this, "Script separation mode"));
         LinearLayout modeCard = SettingsUi.contentCard(this);
         RadioGroup modeGroup = new RadioGroup(this);
         RadioButton rbMixed = SettingsUi.radioRow(this,
-                "Mixed Script (Recommended)\nNative script + English words separately across 10 Indic/Urdu scripts",
+                "Mixed script (Recommended)\nKeep native language and English words in their own scripts",
                 "MIXED");
         RadioButton rbNative = SettingsUi.radioRow(this,
-                "Pure Native Script\nStrictly keeps the selected language's native script",
+                "Native script only\nKeep all text in the active language script",
                 "PURE_NATIVE");
         RadioButton rbEn = SettingsUi.radioRow(this,
-                "Pure English\nStrictly English Latin script",
+                "English only\nKeep all text in English Latin script",
                 "PURE_ENGLISH");
         modeGroup.addView(rbMixed);
         modeGroup.addView(rbNative);
@@ -107,25 +119,8 @@ public class LanguagesActivity extends Activity {
         modeCard.addView(modeGroup);
         body.addView(modeCard, SettingsUi.cardMargins(this));
 
-        LinearLayout multiCard = SettingsUi.groupCard(this);
-        multiCard.addView(SettingsUi.switchRow(this,
-                "Multilingual typing & voice pairing",
-                "Uses paired English locale hints when auto language switch is enabled",
-                prefs.isMultilingualTyping(), prefs::setMultilingualTyping));
-        multiCard.addView(SettingsUi.fullDivider(this));
-        multiCard.addView(SettingsUi.switchRow(this,
-                "Use Purna Viram (।) for Hindi/Indic",
-                "Turn off to use standard full stop (.) instead",
-                prefs.isUsePurnaViram(), prefs::setUsePurnaViram));
-        body.addView(multiCard, SettingsUi.cardMargins(this));
-
-        // Honest scope note
         TextView note = new TextView(this);
-        note.setText("Note: Gboard supports 900+ language varieties across 70+ writing systems. "
-                + "VaaniKey v" + AppUpdater.getCurrentVersionName(this)
-                + " includes " + LanguageProfile.getAll().size()
-                + " verified working keyboards (all 22 official Indian languages, Hinglish, "
-                + "and major world languages) with zero bloat.");
+        note.setText(LanguageProfile.getAll().size() + " keyboards available (all 22 official Indian languages, Hinglish, and major world languages).");
         note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         note.setTextColor(t.textSecondary);
         note.setPadding(SettingsUi.dp(this, 20), SettingsUi.dp(this, 10),

@@ -78,6 +78,11 @@ public class SettingsCategoryActivity extends Activity {
         VaaniLogger.init(this);
         category = getIntent() != null ? getIntent().getStringExtra(EXTRA_CATEGORY) : CAT_PREFERENCES;
         if (category == null) category = CAT_PREFERENCES;
+        if (CAT_LANGUAGES.equals(category)) {
+            startActivity(new Intent(this, LanguagesActivity.class));
+            finish();
+            return;
+        }
         buildScreen();
     }
 
@@ -272,14 +277,14 @@ public class SettingsCategoryActivity extends Activity {
                 prefs.isUsePurnaViram(), prefs::setUsePurnaViram));
         body.addView(punctCard, SettingsUi.cardMargins(this));
 
-        // Enabled Languages (11 supported)
-        body.addView(SettingsUi.groupHeader(this, "Enabled languages (11 supported)"));
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
+        body.addView(SettingsUi.groupHeader(this, "Enabled languages"));
         LinearLayout langCard = SettingsUi.groupCard(this);
 
         TextView hint = new TextView(this);
-        hint.setText("Selected languages appear in VaaniKey's top switcher bar. Each has its own separate layout and voice locale.");
+        hint.setText("Use the globe key or long-press the space bar to switch languages.");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        hint.setTextColor(SettingsUi.TEXT_SECONDARY);
+        hint.setTextColor(t.textSecondary);
         hint.setPadding(SettingsUi.dp(this, 16), SettingsUi.dp(this, 10), SettingsUi.dp(this, 16), SettingsUi.dp(this, 6));
         langCard.addView(hint);
 
@@ -290,7 +295,7 @@ public class SettingsCategoryActivity extends Activity {
             CheckBox cb = new CheckBox(this);
             cb.setText(lp.getDisplayLabel() + "  [" + lp.voiceLocale + "]");
             cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            cb.setTextColor(SettingsUi.TEXT_PRIMARY);
+            cb.setTextColor(t.textPrimary);
             cb.setMinHeight(SettingsUi.dp(this, 48));
             cb.setPadding(SettingsUi.dp(this, 8), SettingsUi.dp(this, 6), SettingsUi.dp(this, 16), SettingsUi.dp(this, 6));
             cb.setChecked(enabled.contains(lp.id));
@@ -320,31 +325,37 @@ public class SettingsCategoryActivity extends Activity {
 
     private void populatePreferences(LinearLayout body) {
         SettingsUi.Tokens t = SettingsUi.tokens(this);
-        body.addView(SettingsUi.groupHeader(this, "Keys & layout"));
-        LinearLayout layoutCard = SettingsUi.groupCard(this);
-        layoutCard.addView(SettingsUi.switchRow(this,
-                "Number row (1–0)",
-                "Always display digits above letters",
+        body.addView(SettingsUi.groupHeader(this, "Keys"));
+        LinearLayout keysCard = SettingsUi.groupCard(this);
+        keysCard.addView(SettingsUi.switchRow(this,
+                "Number row",
+                "Always display number row above letters",
                 prefs.isShowNumberRow(), prefs::setShowNumberRow));
-        layoutCard.addView(SettingsUi.fullDivider(this));
-        layoutCard.addView(SettingsUi.switchRow(this,
-                "Key borders",
-                "Show outlines around keys (turn off for borderless Gboard style)",
+        keysCard.addView(SettingsUi.fullDivider(this));
+        keysCard.addView(SettingsUi.switchRow(this,
+                "Show language switch key",
+                "Displays globe key on the bottom row to switch keyboards",
+                prefs.isShowLanguageSwitchKey(), prefs::setShowLanguageSwitchKey));
+        keysCard.addView(SettingsUi.fullDivider(this));
+        keysCard.addView(SettingsUi.switchRow(this,
+                "Show key borders",
+                "Show outlines around keys",
                 prefs.isShowKeyBorders(), prefs::setShowKeyBorders));
-        layoutCard.addView(SettingsUi.fullDivider(this));
+        body.addView(keysCard, SettingsUi.cardMargins(this));
 
+        body.addView(SettingsUi.groupHeader(this, "Layout"));
+        LinearLayout layoutCard = SettingsUi.contentCard(this);
         TextView heightLabel = new TextView(this);
-        heightLabel.setText("Keyboard height (touch target size)");
+        heightLabel.setText("Keyboard height");
         heightLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         heightLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         heightLabel.setTextColor(t.textPrimary);
-        heightLabel.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 12), SettingsUi.dp(this, 18), SettingsUi.dp(this, 4));
+        heightLabel.setPadding(SettingsUi.dp(this, 4), SettingsUi.dp(this, 2), SettingsUi.dp(this, 4), SettingsUi.dp(this, 4));
         layoutCard.addView(heightLabel);
 
         RadioGroup heightGroup = new RadioGroup(this);
-        heightGroup.setPadding(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), SettingsUi.dp(this, 8));
         int[] heights = {46, 52, 60, 68};
-        String[] labels = {"Compact (46dp)", "Normal (52dp)", "Large (60dp)", "Extra Large (68dp)"};
+        String[] labels = {"Short (46dp)", "Normal (52dp)", "Tall (60dp)", "Extra-tall (68dp)"};
         for (int i = 0; i < heights.length; i++) {
             RadioButton rb = SettingsUi.radioRow(this, labels[i], String.valueOf(heights[i]));
             rb.setChecked(prefs.getKeyHeightDp() == heights[i]);
@@ -528,7 +539,7 @@ public class SettingsCategoryActivity extends Activity {
         body.addView(masterCard, SettingsUi.cardMargins(this));
 
         // Group 1: Input & accuracy
-        body.addView(SettingsUi.groupHeader(this, "Input & long dictation"));
+        body.addView(SettingsUi.groupHeader(this, "Dictation"));
         LinearLayout inputCard = SettingsUi.groupCard(this);
         inputCard.addView(SettingsUi.switchRow(this,
                 "Continuous hands-free listening",
@@ -592,7 +603,7 @@ public class SettingsCategoryActivity extends Activity {
         body.addView(inputCard, SettingsUi.cardMargins(this));
 
         // Group 2: Speech Engine & Diagnostics
-        body.addView(SettingsUi.groupHeader(this, "Speech recognition engine"));
+        body.addView(SettingsUi.groupHeader(this, "Speech engine"));
         LinearLayout engCard = SettingsUi.contentCard(this);
         RadioGroup engineGroup = new RadioGroup(this);
         String savedEngine = prefs.getSpeechEngineComponent();
@@ -632,7 +643,7 @@ public class SettingsCategoryActivity extends Activity {
         body.addView(engCard, SettingsUi.cardMargins(this));
 
         // Honest Multi-Script Accuracy Info Card
-        body.addView(SettingsUi.groupHeader(this, "Mixed-script accuracy info"));
+        body.addView(SettingsUi.groupHeader(this, "About voice recognition"));
         LinearLayout infoCard = SettingsUi.contentCard(this);
         TextView accInfo = new TextView(this);
         accInfo.setText("VaaniKey uses Android's SpeechRecognizer + "
@@ -741,15 +752,17 @@ public class SettingsCategoryActivity extends Activity {
                 SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
         card.addView(SettingsUi.secondaryButton(this, "Run Script Separation Demo", v -> runSeparationDemo()));
 
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
         demoPreview = new TextView(this);
         demoPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        demoPreview.setTextColor(SettingsUi.TEXT_SECONDARY);
+        demoPreview.setTextColor(t.textSecondary);
         demoPreview.setPadding(SettingsUi.dp(this, 2), SettingsUi.dp(this, 10), SettingsUi.dp(this, 2), 0);
         card.addView(demoPreview);
         body.addView(card, SettingsUi.cardMargins(this));
     }
 
     private void populateUpdates(LinearLayout body) {
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
         body.addView(SettingsUi.groupHeader(this, "Software update"));
         LinearLayout card = SettingsUi.contentCard(this);
 
@@ -758,7 +771,7 @@ public class SettingsCategoryActivity extends Activity {
         updateStatusText = new TextView(this);
         updateStatusText.setText("Installed: v" + curVer + " (build " + curCode + ")\nReady to check GitHub Releases.");
         updateStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        updateStatusText.setTextColor(SettingsUi.TEXT_PRIMARY);
+        updateStatusText.setTextColor(t.textPrimary);
         updateStatusText.setPadding(0, 0, 0, SettingsUi.dp(this, 10));
         card.addView(updateStatusText);
 
@@ -781,7 +794,7 @@ public class SettingsCategoryActivity extends Activity {
         TextView info = new TextView(this);
         info.setText("• 100% free & zero ads\n• Diagnostic logs stay strictly local on your device\n• Password fields are always redacted\n• Signed with VaaniKey permanent release key");
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        info.setTextColor(SettingsUi.TEXT_SECONDARY);
+        info.setTextColor(t.textSecondary);
         info.setLineSpacing(SettingsUi.dp(this, 3), 1f);
         aboutCard.addView(info);
         body.addView(aboutCard, SettingsUi.cardMargins(this));
@@ -1036,7 +1049,7 @@ public class SettingsCategoryActivity extends Activity {
         }
         if (updateStatusText != null) {
             updateStatusText.setText("Checking GitHub Releases for new version…");
-            updateStatusText.setTextColor(SettingsUi.TEXT_PRIMARY);
+            updateStatusText.setTextColor(SettingsUi.tokens(this).textPrimary);
         }
         AppUpdater.checkForUpdate(this, new AppUpdater.CheckCallback() {
             @Override
