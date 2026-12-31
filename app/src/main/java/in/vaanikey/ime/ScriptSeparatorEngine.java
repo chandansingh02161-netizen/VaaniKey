@@ -354,6 +354,10 @@ public final class ScriptSeparatorEngine {
         addDeva("लैंग्वेजेज", "languages");
         addDeva("सेपरेटली", "separately");
         addDeva("सेपरेट", "separate");
+        addDeva("सेपरेशन", "separation");
+        addDeva("सिपरेशन", "separation");
+        addDeva("सेपरेटर", "separator");
+        addDeva("सिपरेटर", "separator");
         addDeva("एडवांस्ड", "advanced");
         addDeva("एडवांस", "advance");
         addDeva("एक्सेसिबल", "accessible");

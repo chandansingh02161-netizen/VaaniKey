@@ -521,6 +521,30 @@ public final class CoreEngineTests {
                 ScriptSeparatorEngine.process("हैव बीन वर्किंग", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
         assertEquals("English so much better", "so much better",
                 ScriptSeparatorEngine.process("सो मच बेटर", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+
+        // v1.4.3 real log (vaanikey-log-20261231-135053) regression:
+        // सिपरेशन -> separation, कैसे कम कर रहा -> कैसे काम कर रहा, and indirect क्या avoids false ?
+        VoiceCommandProcessor.Result v142Log = VoiceCommandProcessor.processUtterance(
+                "चलो अब देखते इसमें कैसा लिखा जाता है और कंटेंट सिपरेशन कैसे कम कर रहा है सभी चीजों की जांच करते हैं उसके बाद देखेंगे कि जैसा मैंने बोला है क्या वैसा ही लिखा जाता है या नहीं",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, true, true, true, empty);
+        assertEquals("v1.4.2 log #78: content separation + काम कर रहा + ending ।",
+                "चलो अब देखते इसमें कैसा लिखा जाता है और content separation कैसे काम कर रहा है सभी चीजों की जांच करते हैं उसके बाद देखेंगे कि जैसा मैंने बोला है क्या वैसा ही लिखा जाता है या नहीं।",
+                v142Log.text);
+        assertEquals("Valid Hindi वजन कम कर रहा preserved",
+                "मैं वजन कम कर रहा हूँ",
+                AutoPunctuationEngine.apply("मैं वजन कम कर रहा हूँ", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, true, true, false));
+        assertEquals("सेपरेटर -> separator", "content separator",
+                ScriptSeparatorEngine.process("कंटेंट सेपरेटर", "hi", ScriptSeparatorEngine.ScriptMode.MIXED, empty, true));
+
+        // v1.4.3 Hold-to-Talk (PTT) multi-segment buffering with overlap dedup
+        DictationSessionBuffer pttBuf = new DictationSessionBuffer();
+        pttBuf.resetSession();
+        pttBuf.appendPendingChunk("पहला वाक्य पूरा है");
+        pttBuf.appendPendingChunk("पूरा है और दूसरा वाक्य");
+        pttBuf.appendPendingChunk("दूसरा वाक्य अभी जारी है");
+        assertEquals("PTT keeps all segments merged with overlap dedup until release",
+                "पहला वाक्य पूरा है और दूसरा वाक्य अभी जारी है",
+                pttBuf.consumePending());
     }
 
     private static void testMultiScriptMixedVoiceSeparation() {

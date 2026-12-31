@@ -126,6 +126,12 @@ public class VaaniInputMethodService extends InputMethodService {
     private static final long PENDING_FLUSH_TIMEOUT_MS = 4500L;
     private final Runnable pendingFlushRunnable = () -> flushPendingSentence("hold-timeout");
 
+    // Hold-to-Talk (TalkBack double-tap-and-hold / press-and-hold) state
+    private boolean pushToTalkActive = false;
+    private boolean pttAwaitingReleaseFlush = false;
+    private long pttStartMs = 0L;
+    private long lastPttReleaseMs = 0L;
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -267,7 +273,11 @@ public class VaaniInputMethodService extends InputMethodService {
 
     @Override
     public void onWindowHidden() {
-        VaaniLogger.ime("WINDOW_HIDE", "listening=" + (voiceController != null && voiceController.isListening()));
+        VaaniLogger.ime("WINDOW_HIDE", "listening=" + (voiceController != null && voiceController.isListening())
+                + " ptt=" + pushToTalkActive);
+        if (pushToTalkActive) {
+            stopPushToTalk("window-hide");
+        }
         super.onWindowHidden();
     }
 
@@ -275,10 +285,13 @@ public class VaaniInputMethodService extends InputMethodService {
     public void onFinishInputView(boolean finishingInput) {
         VaaniLogger.ime("FINISH_INPUT", "finishing=" + finishingInput
                 + " listening=" + (voiceController != null && voiceController.isListening())
+                + " ptt=" + pushToTalkActive
                 + " composing=" + composingActive);
         dismissAltPopup();
         stopBackspaceRepeat();
-        if (voiceController != null && voiceController.isListening()) {
+        if (pushToTalkActive) {
+            stopPushToTalk("finish-input");
+        } else if (voiceController != null && voiceController.isListening()) {
             voiceController.stop();
         }
         clearComposingPreview();
@@ -349,16 +362,12 @@ public class VaaniInputMethodService extends InputMethodService {
         toolbarRow.setBackgroundColor(palette.toolbarBg);
         toolbarRow.setPadding(dp(4), dp(4), dp(4), dp(4));
 
-        // 1. Voice Mic Button
+        // 1. Voice Mic Button (Tap: continuous voice • Hold: speak & release to insert)
         toolbarMicBtn = createToolbarButton("🎤 Voice", 0, 1.35f);
-        toolbarMicBtn.setOnClickListener(v -> onMicToolbarClicked());
         FeedbackHelper.applyActionLabels(toolbarMicBtn,
-                "Open or toggle voice typing",
-                "Start or stop microphone immediately");
-        toolbarMicBtn.setOnLongClickListener(v -> {
-            toggleVoiceImmediately();
-            return true;
-        });
+                isHindiAnn() ? "वॉइस टाइपिंग चालू या बंद करें" : "Open or toggle voice typing",
+                isHindiAnn() ? "बोलते समय दबाकर रखें, छोड़ने पर टेक्स्ट आएगा" : "Hold while speaking, release to insert text");
+        attachHoldToTalkBehavior(toolbarMicBtn, "toolbar-mic", this::onMicToolbarClicked);
         toolbarRow.addView(toolbarMicBtn);
 
         // 2. Script Mode Toggle (Separate vs Mixed)
@@ -451,13 +460,16 @@ public class VaaniInputMethodService extends InputMethodService {
         meterLp.setMargins(dp(16), 0, dp(16), dp(10));
         voicePanel.addView(voiceLevelBar, meterLp);
 
-        // Huge accessible microphone toggle button
+        // Huge accessible microphone button (Tap: continuous voice • Hold: speak & release to insert)
         voiceBigMicBtn = new Button(this);
         voiceBigMicBtn.setAllCaps(false);
         voiceBigMicBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         voiceBigMicBtn.setTypeface(Typeface.DEFAULT_BOLD);
         voiceBigMicBtn.setMinHeight(dp(64));
-        voiceBigMicBtn.setOnClickListener(v -> toggleVoiceImmediately());
+        FeedbackHelper.applyActionLabels(voiceBigMicBtn,
+                isHindiAnn() ? "लगातार वॉइस टाइपिंग चालू या बंद करें" : "Start or stop continuous voice typing",
+                isHindiAnn() ? "बोलते समय दबाकर रखें, छोड़ने पर टेक्स्ट आएगा" : "Hold while speaking, release to insert text");
+        attachHoldToTalkBehavior(voiceBigMicBtn, "voice-big-mic", this::toggleVoiceImmediately);
         LinearLayout.LayoutParams bigMicLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
         bigMicLp.setMargins(dp(12), dp(2), dp(12), dp(6));
@@ -524,7 +536,14 @@ public class VaaniInputMethodService extends InputMethodService {
             toolbarMicBtn.setTextColor(palette.secondaryText);
         } else {
             toolbarMicBtn.setEnabled(true);
-            if (listening) {
+            if (pushToTalkActive) {
+                toolbarMicBtn.setText("🎙 Hold…");
+                toolbarMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 8));
+                toolbarMicBtn.setTextColor(palette.micActiveText);
+                toolbarMicBtn.setContentDescription(isHindiAnn()
+                        ? "रिकॉर्डिंग चालू है। बोलते रहें, छोड़ने पर टेक्स्ट लिखा जाएगा।"
+                        : "Recording while held. Release to finish and insert text.");
+            } else if (listening) {
                 toolbarMicBtn.setText("⏹ Stop");
                 toolbarMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 8));
                 toolbarMicBtn.setTextColor(palette.micActiveText);
@@ -536,8 +555,8 @@ public class VaaniInputMethodService extends InputMethodService {
                 toolbarMicBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.keyBorder, 8));
                 toolbarMicBtn.setTextColor(palette.accentText);
                 toolbarMicBtn.setContentDescription(isHindiAnn()
-                        ? "वॉइस टाइपिंग खोलें।"
-                        : "Open voice typing.");
+                        ? "वॉइस टाइपिंग। चालू करने के लिए डबल टैप करें, या बोलते समय डबल टैप करके दबाए रखें।"
+                        : "Voice typing. Double tap for continuous mode, or double tap and hold while speaking.");
             }
         }
     }
@@ -1191,6 +1210,95 @@ public class VaaniInputMethodService extends InputMethodService {
         }
     }
 
+    private void attachHoldToTalkBehavior(View button, String sourceTag, Runnable onTap) {
+        button.setOnClickListener(v -> {
+            if (pushToTalkActive) {
+                // Safety hatch if TalkBack action menu triggered long-click without ACTION_UP
+                stopPushToTalk("tap-release");
+                return;
+            }
+            if (System.currentTimeMillis() - lastPttReleaseMs < 400L) {
+                return;
+            }
+            onTap.run();
+        });
+        button.setOnLongClickListener(v -> {
+            if (isPasswordField) {
+                announceSmart("Voice typing is disabled in password fields for privacy.");
+                return true;
+            }
+            if (!prefs.isUseVoiceTyping()) {
+                announceSmart("Voice typing is turned off in settings.");
+                return true;
+            }
+            if (pushToTalkActive) {
+                return true;
+            }
+            if (voiceController.isListening()) {
+                voiceController.stop();
+                feedback.vibrateMicStop(prefs.isHapticEnabled());
+                feedback.playMicStopCue(prefs.isSoundCuesEnabled());
+                announceSmart(isHindiAnn() ? "वॉइस टाइपिंग रुक गई" : "Voice typing stopped");
+                updateMicButtonOnly();
+                return true;
+            }
+            startPushToTalk(sourceTag);
+            return true;
+        });
+        button.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (pushToTalkActive) {
+                    stopPushToTalk(action == MotionEvent.ACTION_UP ? "touch-up" : "touch-cancel");
+                }
+            }
+            // Always return false so Android's click, long-click, ripple & TalkBack work normally
+            return false;
+        });
+    }
+
+    private void startPushToTalk(String sourceTag) {
+        if (!voicePanelVisible) {
+            voicePanelVisible = true;
+            keysContainer.setVisibility(View.GONE);
+            voicePanel.setVisibility(View.VISIBLE);
+        }
+        pushToTalkActive = true;
+        pttAwaitingReleaseFlush = false;
+        pttStartMs = System.currentTimeMillis();
+        voiceController.setPushToTalkMode(true);
+        startVoiceIfAllowed();
+        if (!voiceController.isListening()) {
+            pushToTalkActive = false;
+            voiceController.setPushToTalkMode(false);
+            return;
+        }
+        VaaniLogger.voice("PTT_START", "src=" + sourceTag + " seg=" + voiceController.isSegmentedActive());
+        updateMicButtonOnly();
+        updateVoicePanelVisualState(true,
+                voiceController.isSegmentedActive()
+                        ? "HD Hold & speak — release to insert"
+                        : "Hold & speak — release to insert");
+    }
+
+    private void stopPushToTalk(String reason) {
+        if (!pushToTalkActive) return;
+        long heldMs = Math.max(0L, System.currentTimeMillis() - pttStartMs);
+        boolean wasSeg = voiceController.isSegmentedActive();
+        pushToTalkActive = false;
+        pttAwaitingReleaseFlush = true;
+        lastPttReleaseMs = System.currentTimeMillis();
+        handler.removeCallbacks(pendingFlushRunnable);
+        VaaniLogger.voice("PTT_RELEASE", "reason=" + reason + " heldMs=" + heldMs + " seg=" + wasSeg);
+        feedback.vibrateMicStop(prefs.isHapticEnabled());
+        feedback.playMicStopCue(prefs.isSoundCuesEnabled());
+        if (wasSeg) {
+            updateVoicePanelVisualState(false, "Finishing & inserting text…");
+            updateMicButtonOnly();
+        }
+        voiceController.stop();
+    }
+
     private void onMicToolbarClicked() {
         if (isPasswordField) {
             announceSmart("Voice typing is disabled in password fields for privacy.");
@@ -1202,12 +1310,13 @@ public class VaaniInputMethodService extends InputMethodService {
         }
         if (voiceController.isListening()) {
             voiceController.stop();
-        } else if (!voicePanelVisible) {
-            voicePanelVisible = true;
-            keysContainer.setVisibility(View.GONE);
-            voicePanel.setVisibility(View.VISIBLE);
-            startVoiceIfAllowed();
         } else {
+            voiceController.setPushToTalkMode(false);
+            if (!voicePanelVisible) {
+                voicePanelVisible = true;
+                keysContainer.setVisibility(View.GONE);
+                voicePanel.setVisibility(View.VISIBLE);
+            }
             startVoiceIfAllowed();
         }
         // Update mic button in-place so TalkBack focus stays steady
@@ -1234,6 +1343,7 @@ public class VaaniInputMethodService extends InputMethodService {
             feedback.playMicStopCue(prefs.isSoundCuesEnabled());
             announceSmart(isHindiAnn() ? "वॉइस टाइपिंग रुक गई" : "Voice typing stopped");
         } else {
+            voiceController.setPushToTalkMode(false);
             startVoiceIfAllowed();
         }
         // Update mic button in-place so TalkBack focus stays steady
@@ -1337,17 +1447,28 @@ public class VaaniInputMethodService extends InputMethodService {
     private void updateVoicePanelVisualState(boolean listening, String status) {
         if (voiceBigMicBtn == null || voiceStatusText == null) return;
         voiceStatusText.setText(status);
-        if (listening) {
+        if (pushToTalkActive) {
+            voiceBigMicBtn.setText("🎙  Release to Insert Text");
+            voiceBigMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 14));
+            voiceBigMicBtn.setTextColor(palette.micActiveText);
+            voiceBigMicBtn.setContentDescription(isHindiAnn()
+                    ? "रिकॉर्डिंग चालू है। बोलते रहें, छोड़ने पर पूरा टेक्स्ट लिखा जाएगा।"
+                    : "Recording while held. Keep speaking and release to insert text.");
+        } else if (listening) {
             voiceBigMicBtn.setText("⏹  Tap to Stop Listening");
             voiceBigMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 14));
             voiceBigMicBtn.setTextColor(palette.micActiveText);
-            voiceBigMicBtn.setContentDescription("Listening actively. Double tap to stop voice typing.");
+            voiceBigMicBtn.setContentDescription(isHindiAnn()
+                    ? "वॉइस टाइपिंग चल रही है। रोकने के लिए डबल टैप करें।"
+                    : "Listening actively. Double tap to stop voice typing.");
         } else {
             LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
-            voiceBigMicBtn.setText("🎤  Tap to Speak (" + lp.nativeName + ")");
+            voiceBigMicBtn.setText("🎤  Tap or Hold to Speak (" + lp.nativeName + ")");
             voiceBigMicBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 14));
             voiceBigMicBtn.setTextColor(palette.accentText);
-            voiceBigMicBtn.setContentDescription("Voice paused. Double tap to speak in " + lp.englishName + ".");
+            voiceBigMicBtn.setContentDescription(isHindiAnn()
+                    ? lp.nativeName + " में बोलने के लिए डबल टैप करें, या बोलते समय डबल टैप करके दबाए रखें।"
+                    : "Voice ready in " + lp.englishName + ". Double tap for continuous mode, or double tap and hold while speaking.");
         }
     }
 
@@ -1669,25 +1790,50 @@ public class VaaniInputMethodService extends InputMethodService {
         }
         Map<String, String> customDict = prefs.getCustomDictionary();
 
+        boolean holdAll = !forceCommit && (pushToTalkActive || pttAwaitingReleaseFlush);
+
         // Check top utterance (punctuation-stripped) for spoken control/edit commands.
-        // Never execute destructive commands on an unconfirmed auto-rescued partial fragment.
+        // Never execute destructive commands on an unconfirmed auto-rescued partial fragment or during Hold-to-Talk.
         VoiceCommandProcessor.Result rawCheck = VoiceCommandProcessor.processUtterance(
                 rawText,
                 prefs.getActiveLanguage(),
                 prefs.getScriptMode(),
-                !isRescue && prefs.isVoiceCommandsEnabled(),
+                !isRescue && !holdAll && prefs.isVoiceCommandsEnabled(),
                 false,
                 prefs.isUsePurnaViram(),
                 false,
                 false,
                 customDict);
 
-        boolean isCommand = rawCheck.action != VoiceCommandProcessor.Action.COMMIT_TEXT
+        boolean isCommand = !isRescue && !holdAll
+                && rawCheck.action != VoiceCommandProcessor.Action.COMMIT_TEXT
                 && rawCheck.action != VoiceCommandProcessor.Action.NONE;
 
         String textToProcess = formattedText;
         if (!isCommand) {
             boolean waitFull = prefs.isWaitForCompleteSentence() && prefs.isContinuousVoice();
+            if (holdAll) {
+                String mergedRaw = dictationBuffer.appendPendingChunk(formattedText);
+                if (mergedRaw.isEmpty()) {
+                    VaaniLogger.text("DEDUP_DROP", "Duplicate PTT chunk dropped: "
+                            + VaaniLogger.describeText(formattedText, isPasswordField));
+                    return;
+                }
+                handler.removeCallbacks(pendingFlushRunnable);
+                voiceController.setFastRestartForHold(true);
+                String preview = ScriptSeparatorEngine.process(
+                        mergedRaw,
+                        prefs.getActiveLanguage(),
+                        prefs.getScriptMode(),
+                        customDict,
+                        prefs.isUsePurnaViram());
+                VaaniLogger.voice("PTT_HOLD", "buffered " + VaaniLogger.describeText(mergedRaw, isPasswordField));
+                if (voicePreviewText != null) {
+                    voicePreviewText.setText((pttAwaitingReleaseFlush ? "⏳ Finishing… " : "🎙 Hold… ") + preview);
+                }
+                showLiveComposingPreview(preview);
+                return;
+            }
             if (waitFull && !forceCommit) {
                 String mergedRaw = dictationBuffer.appendPendingChunk(formattedText);
                 if (mergedRaw.isEmpty()) {
@@ -1840,7 +1986,10 @@ public class VaaniInputMethodService extends InputMethodService {
         @Override
         public void onStateChanged(boolean listening, String statusMessage) {
             if (!listening) {
-                flushPendingSentence("state-idle");
+                boolean wasPtt = pushToTalkActive || pttAwaitingReleaseFlush;
+                pushToTalkActive = false;
+                pttAwaitingReleaseFlush = false;
+                flushPendingSentence(wasPtt ? "ptt-release" : "state-idle");
                 clearComposingPreview();
             }
             updateVoicePanelVisualState(listening, statusMessage);
@@ -1850,6 +1999,9 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onSilencePause() {
+            if (pushToTalkActive || pttAwaitingReleaseFlush) {
+                return;
+            }
             flushPendingSentence("silence-pause");
         }
 
@@ -1875,7 +2027,11 @@ public class VaaniInputMethodService extends InputMethodService {
                     dictationBuffer.shouldCapitalizeNextChunk());
             String preview = dictationBuffer.previewWithoutOverlap(separated);
             if (voicePreviewText != null && !preview.isEmpty()) {
-                voicePreviewText.setText(dictationBuffer.hasPending() ? ("⏳ " + preview) : preview);
+                if (pushToTalkActive) {
+                    voicePreviewText.setText("🎙 Hold… " + preview);
+                } else {
+                    voicePreviewText.setText(dictationBuffer.hasPending() ? ("⏳ " + preview) : preview);
+                }
             }
             // Write deduplicated live preview straight into target app via composing span (TalkBack-safe)
             showLiveComposingPreview(preview);
@@ -1884,10 +2040,17 @@ public class VaaniInputMethodService extends InputMethodService {
         @Override
         public void onRescuePartial(String partialText) {
             if (partialText == null || partialText.trim().isEmpty()) {
-                flushPendingSentence("rescue-empty");
+                if (!pushToTalkActive && !pttAwaitingReleaseFlush) {
+                    flushPendingSentence("rescue-empty");
+                }
                 return;
             }
             VaaniLogger.voice("RESCUE_DISPATCH", VaaniLogger.describeText(partialText, isPasswordField));
+            if (pushToTalkActive || pttAwaitingReleaseFlush) {
+                // Keep buffered until onStateChanged(false) flushes everything once cleanly
+                dictationBuffer.appendPendingChunk(partialText);
+                return;
+            }
             handleFinalVoiceResult(partialText, partialText, true, true);
         }
 
@@ -1909,6 +2072,8 @@ public class VaaniInputMethodService extends InputMethodService {
         @Override
         public void onError(String message, boolean suggestPopupFallback) {
             VaaniLogger.error("VOICE_UI_ERR", "popupFallback=" + suggestPopupFallback + " msg=" + message);
+            pushToTalkActive = false;
+            pttAwaitingReleaseFlush = false;
             flushPendingSentence("error");
             clearComposingPreview();
             feedback.vibrateError(prefs.isHapticEnabled());
@@ -1926,6 +2091,8 @@ public class VaaniInputMethodService extends InputMethodService {
         @Override
         public void onPermissionMissing() {
             VaaniLogger.error("VOICE_UI_PERM", "Microphone permission missing; opening setup");
+            pushToTalkActive = false;
+            pttAwaitingReleaseFlush = false;
             handler.removeCallbacks(pendingFlushRunnable);
             dictationBuffer.resetSession();
             clearComposingPreview();

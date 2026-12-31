@@ -140,6 +140,12 @@ public final class AutoPunctuationEngine {
 
         if (text.isEmpty()) return "";
 
+        // 1b. Fix unambiguous Hindi ASR homophone slip ("कैसे कम कर रहा है" -> "कैसे काम कर रहा है")
+        // Never touches valid uses like "वजन कम कर रहा है" or "आवाज कम कर रहा है".
+        text = text.replaceAll(
+                "(?<![\\p{L}\\p{M}])(कैसे|कैसा|सही|अच्छा|बढ़िया|ठीक)\\s+कम\\s+(कर\\s+(?:रहा|रही|रहे|ता|ती|ते)|करेगा|करेगी|करेंगे|करता|करती|करते)(?![\\p{L}\\p{M}])",
+                "$1 काम $2");
+
         // 2. Clean common currency & percent formatting
         text = text.replaceAll("₹\\s+(\\d)", "₹$1");
         text = text.replaceAll("(\\d+)\\s+(?:प्रतिशत|(?i)percent)(?![\\p{L}\\p{M}])", "$1%");

@@ -15,6 +15,7 @@ import android.speech.SpeechRecognizer;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -60,6 +61,10 @@ public class SettingsCategoryActivity extends Activity {
     private Button inlineTestVoiceBtn;
     private VoiceTypingController testVoiceController;
     private final DictationSessionBuffer testDictationBuffer = new DictationSessionBuffer();
+    private boolean testPushToTalkActive = false;
+    private boolean testPttAwaitingFlush = false;
+    private long testPttStartMs = 0L;
+    private long testLastPttReleaseMs = 0L;
 
     // Update page references
     private TextView updateStatusText;
@@ -701,10 +706,38 @@ public class SettingsCategoryActivity extends Activity {
         }), SettingsUi.weightLp(1f, SettingsUi.dp(this, 4), 0));
         card.addView(row, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
 
-        inlineTestVoiceBtn = SettingsUi.primaryButton(this, "Start Continuous Voice Test (VaaniKey Engine)", v -> toggleInlineVoiceTest());
+        inlineTestVoiceBtn = SettingsUi.primaryButton(this, "Tap: Continuous Voice  •  Hold: Speak & Release", v -> {
+            if (testPushToTalkActive) {
+                stopInlinePushToTalk("tap-release");
+                return;
+            }
+            if (System.currentTimeMillis() - testLastPttReleaseMs < 400L) {
+                return;
+            }
+            toggleInlineVoiceTest(false);
+        });
+        FeedbackHelper.applyActionLabels(inlineTestVoiceBtn,
+                "Start or stop continuous voice test",
+                "Hold while speaking, release to insert text");
+        inlineTestVoiceBtn.setOnLongClickListener(v -> {
+            if (testPushToTalkActive) return true;
+            if (testVoiceController != null && testVoiceController.isListening()) {
+                testVoiceController.stop();
+                return true;
+            }
+            startInlinePushToTalk();
+            return true;
+        });
+        inlineTestVoiceBtn.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && testPushToTalkActive) {
+                stopInlinePushToTalk(action == MotionEvent.ACTION_UP ? "touch-up" : "touch-cancel");
+            }
+            return false;
+        });
         card.addView(inlineTestVoiceBtn, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
 
-        card.addView(SettingsUi.secondaryButton(this, "Popup Mic (System Single-Shot Fallback)", v -> launchVoiceTest()),
+        card.addView(SettingsUi.secondaryButton(this, "Popup Mic (Single Sentence Fallback)", v -> launchVoiceTest()),
                 SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
         card.addView(SettingsUi.secondaryButton(this, "Run Script Separation Demo", v -> runSeparationDemo()));
 
@@ -774,7 +807,38 @@ public class SettingsCategoryActivity extends Activity {
         }
     }
 
-    private void toggleInlineVoiceTest() {
+    private void startInlinePushToTalk() {
+        testPushToTalkActive = true;
+        testPttAwaitingFlush = false;
+        testPttStartMs = System.currentTimeMillis();
+        toggleInlineVoiceTest(true);
+        if (testVoiceController == null || !testVoiceController.isListening()) {
+            testPushToTalkActive = false;
+            return;
+        }
+        VaaniLogger.voice("TEST_PTT_START", "seg=" + testVoiceController.isSegmentedActive());
+        if (inlineTestVoiceBtn != null) {
+            inlineTestVoiceBtn.setText("🎙 Hold & Speak — Release to Insert");
+        }
+    }
+
+    private void stopInlinePushToTalk(String reason) {
+        if (!testPushToTalkActive) return;
+        long heldMs = Math.max(0L, System.currentTimeMillis() - testPttStartMs);
+        boolean wasSeg = testVoiceController != null && testVoiceController.isSegmentedActive();
+        testPushToTalkActive = false;
+        testPttAwaitingFlush = true;
+        testLastPttReleaseMs = System.currentTimeMillis();
+        VaaniLogger.voice("TEST_PTT_RELEASE", "reason=" + reason + " heldMs=" + heldMs + " seg=" + wasSeg);
+        if (inlineTestVoiceBtn != null && wasSeg) {
+            inlineTestVoiceBtn.setText("⏳ Finishing & inserting text…");
+        }
+        if (testVoiceController != null) {
+            testVoiceController.stop();
+        }
+    }
+
+    private void toggleInlineVoiceTest(boolean pttMode) {
         if (testVoiceController != null && testVoiceController.isListening()) {
             testVoiceController.stop();
             return;
@@ -785,12 +849,19 @@ public class SettingsCategoryActivity extends Activity {
                 @Override
                 public void onStateChanged(boolean listening, String statusMessage) {
                     if (inlineTestVoiceBtn != null) {
-                        inlineTestVoiceBtn.setText(listening
-                                ? "⏹ Stop Continuous Voice Test"
-                                : "Start Continuous Voice Test (VaaniKey Engine)");
+                        if (testPushToTalkActive) {
+                            inlineTestVoiceBtn.setText("🎙 Hold & Speak — Release to Insert");
+                        } else if (listening) {
+                            inlineTestVoiceBtn.setText("⏹ Stop Continuous Voice Test");
+                        } else {
+                            inlineTestVoiceBtn.setText("Tap: Continuous Voice  •  Hold: Speak & Release");
+                        }
                     }
                     if (!listening) {
-                        flushInlineTestPending("stop");
+                        boolean wasPtt = testPushToTalkActive || testPttAwaitingFlush;
+                        testPushToTalkActive = false;
+                        testPttAwaitingFlush = false;
+                        flushInlineTestPending(wasPtt ? "ptt-release" : "stop");
                     }
                     if (demoPreview != null && listening) {
                         demoPreview.setText("Status: " + statusMessage);
@@ -812,14 +883,20 @@ public class SettingsCategoryActivity extends Activity {
                             prefs.getCustomDictionary(),
                             prefs.isUsePurnaViram());
                     if (demoPreview != null) {
-                        String tag = testVoiceController != null && testVoiceController.isSegmentedActive()
-                                ? "HD Stream" : "Standard";
+                        String tag = testPushToTalkActive
+                                ? "Hold"
+                                : (testVoiceController != null && testVoiceController.isSegmentedActive()
+                                ? "HD Stream" : "Standard");
                         demoPreview.setText(tag + " (live):\n" + preview);
                     }
                 }
 
                 @Override
                 public void onRescuePartial(String partialText) {
+                    if (testPushToTalkActive || testPttAwaitingFlush) {
+                        testDictationBuffer.appendPendingChunk(partialText);
+                        return;
+                    }
                     handleInlineTestChunk(partialText, true);
                 }
 
@@ -830,6 +907,7 @@ public class SettingsCategoryActivity extends Activity {
 
                 @Override
                 public void onSilencePause() {
+                    if (testPushToTalkActive || testPttAwaitingFlush) return;
                     flushInlineTestPending("silence");
                 }
 
@@ -839,6 +917,8 @@ public class SettingsCategoryActivity extends Activity {
 
                 @Override
                 public void onError(String message, boolean suggestPopupFallback) {
+                    testPushToTalkActive = false;
+                    testPttAwaitingFlush = false;
                     flushInlineTestPending("error");
                     if (demoPreview != null) {
                         demoPreview.setText("Error: " + message);
@@ -848,6 +928,8 @@ public class SettingsCategoryActivity extends Activity {
 
                 @Override
                 public void onPermissionMissing() {
+                    testPushToTalkActive = false;
+                    testPttAwaitingFlush = false;
                     Toast.makeText(SettingsCategoryActivity.this,
                             "Grant Microphone permission from VaaniKey home screen.", Toast.LENGTH_LONG).show();
                 }
@@ -856,6 +938,7 @@ public class SettingsCategoryActivity extends Activity {
         LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
         String voiceLocale = prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH
                 ? "en-IN" : lp.voiceLocale;
+        testVoiceController.setPushToTalkMode(pttMode);
         testVoiceController.configure(
                 voiceLocale,
                 true,
@@ -870,6 +953,15 @@ public class SettingsCategoryActivity extends Activity {
     private void handleInlineTestChunk(String rawChunk, boolean force) {
         if (rawChunk == null || rawChunk.trim().isEmpty()) return;
         String textToProcess = rawChunk;
+        boolean holdAll = !force && (testPushToTalkActive || testPttAwaitingFlush);
+        if (holdAll) {
+            String merged = testDictationBuffer.appendPendingChunk(rawChunk);
+            if (testVoiceController != null) testVoiceController.setFastRestartForHold(true);
+            if (demoPreview != null) {
+                demoPreview.setText((testPttAwaitingFlush ? "⏳ Finishing:\n" : "🎙 Hold (buffering):\n") + merged);
+            }
+            return;
+        }
         if (!force && prefs.isWaitForCompleteSentence()) {
             String merged = testDictationBuffer.appendPendingChunk(rawChunk);
             if (DictationSessionBuffer.shouldHoldChunk(merged)) {
