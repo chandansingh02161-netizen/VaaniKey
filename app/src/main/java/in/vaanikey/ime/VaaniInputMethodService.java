@@ -113,9 +113,12 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private Button toolbarMenuBtn;
     private Button toolbarMicBtn;
-    private Button toolbarModeBtn;
     private Button toolbarUndoBtn;
+    private Button toolbarEmojiBtn;
+    private Button toolbarClipboardBtn;
     private Button toolbarSettingsBtn;
+    private TextView toolbarVoiceStatus;
+    private boolean toolbarPopupFallbackReady = false;
     private Button voiceBigMicBtn;
     private Button voicePopupBtn;
     private TextView voiceStatusText;
@@ -433,42 +436,98 @@ public class VaaniInputMethodService extends InputMethodService {
         toolbarMenuBtn.setOnClickListener(v -> toggleQuickTools());
         toolbarRow.addView(toolbarMenuBtn);
 
-        // 2. Undo Button (clean icon button)
-        toolbarUndoBtn = createToolbarButton("↶", dp(44), 0f);
+        // 2. Clean Gboard icon strip (shown when not dictating)
+        toolbarUndoBtn = createToolbarButton("↶", 0, 1f);
         toolbarUndoBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         toolbarUndoBtn.setOnClickListener(v -> performUndo());
         toolbarRow.addView(toolbarUndoBtn);
 
-        // 3. Clean Script Mode Pill (strictly ASCII — no Hindi text bleeding when main language is English)
-        toolbarModeBtn = createToolbarButton("Mix", 0, 1f);
-        toolbarModeBtn.setOnClickListener(v -> {
-            ScriptSeparatorEngine.ScriptMode next = prefs.cycleScriptMode();
-            syncVoiceConfig();
-            rebuildToolbarAndStrip();
-            rebuildKeyboardRows();
-            updateVoicePanelMeta();
-            feedback.vibrateKey(prefs.isHapticEnabled());
-            announceSmart(describeScriptMode(next));
+        toolbarEmojiBtn = createToolbarButton("☺", 0, 1f);
+        toolbarEmojiBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        toolbarEmojiBtn.setContentDescription("Emoji");
+        toolbarEmojiBtn.setOnClickListener(v -> {
+            if (emojiPanelVisible) {
+                closeAllSubPanels();
+                syncPanelVisibility();
+            } else {
+                openEmojiPanel();
+            }
         });
-        toolbarRow.addView(toolbarModeBtn);
+        toolbarRow.addView(toolbarEmojiBtn);
 
-        // 4. Settings Button (clean icon button)
-        toolbarSettingsBtn = createToolbarButton("⚙", dp(44), 0f);
+        toolbarClipboardBtn = createToolbarButton("📋", 0, 1f);
+        toolbarClipboardBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        toolbarClipboardBtn.setContentDescription("Clipboard");
+        toolbarClipboardBtn.setOnClickListener(v -> {
+            if (clipboardPanelVisible) {
+                closeAllSubPanels();
+                syncPanelVisibility();
+            } else {
+                openClipboardPanel();
+            }
+        });
+        toolbarRow.addView(toolbarClipboardBtn);
+
+        toolbarSettingsBtn = createToolbarButton("⚙", 0, 1f);
         toolbarSettingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         toolbarSettingsBtn.setContentDescription("Settings");
         toolbarSettingsBtn.setOnClickListener(v -> openCompanionApp());
         toolbarRow.addView(toolbarSettingsBtn);
 
-        // 5. Gboard-style Microphone Button on far right (Tap: continuous • Hold: speak & release)
+        // 3. Inline single-line voice status (replaces middle icons ONLY while listening, keeping all keys visible!)
+        toolbarVoiceStatus = new TextView(this);
+        toolbarVoiceStatus.setSingleLine(true);
+        toolbarVoiceStatus.setEllipsize(TextUtils.TruncateAt.START);
+        toolbarVoiceStatus.setGravity(Gravity.CENTER_VERTICAL);
+        toolbarVoiceStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        toolbarVoiceStatus.setPadding(dp(12), dp(6), dp(12), dp(6));
+        toolbarVoiceStatus.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        toolbarVoiceStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
+        toolbarVoiceStatus.setVisibility(View.GONE);
+        toolbarVoiceStatus.setOnClickListener(v -> {
+            if (toolbarPopupFallbackReady) {
+                toolbarPopupFallbackReady = false;
+                setToolbarVoiceStatus(null, false);
+                openPopupMicFallback();
+            }
+        });
+        LinearLayout.LayoutParams vsLp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        vsLp.setMargins(dp(4), 0, dp(4), 0);
+        toolbarRow.addView(toolbarVoiceStatus, vsLp);
+
+        // 4. Gboard-style Microphone Button on far right (Tap: continuous • Hold: speak & release)
         toolbarMicBtn = createToolbarButton("🎤", dp(46), 0f);
         toolbarMicBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         FeedbackHelper.applyActionLabels(toolbarMicBtn,
-                "Start or stop voice typing",
+                "Voice input",
                 "Hold while speaking, release to insert text");
         attachHoldToTalkBehavior(toolbarMicBtn, "toolbar-mic", this::onMicToolbarClicked);
         toolbarRow.addView(toolbarMicBtn);
 
         rootLayout.addView(toolbarRow, matchWrap());
+    }
+
+    private void setToolbarVoiceStatus(String text, boolean isErrorFallback) {
+        if (toolbarVoiceStatus == null) return;
+        toolbarPopupFallbackReady = isErrorFallback;
+        boolean show = text != null && !text.trim().isEmpty();
+        if (show) {
+            toolbarVoiceStatus.setText(text);
+            toolbarVoiceStatus.setTextColor(isErrorFallback ? palette.micActiveText : palette.keyText);
+            toolbarVoiceStatus.setBackground(makeRoundedBg(
+                    isErrorFallback ? palette.micActiveBg : palette.keyBg,
+                    isErrorFallback ? palette.focusBorder : palette.keyBorder,
+                    18, 1));
+            toolbarVoiceStatus.setVisibility(View.VISIBLE);
+        } else {
+            toolbarVoiceStatus.setText("");
+            toolbarVoiceStatus.setVisibility(View.GONE);
+        }
+        int iconVis = show ? View.GONE : View.VISIBLE;
+        if (toolbarUndoBtn != null) toolbarUndoBtn.setVisibility(iconVis);
+        if (toolbarEmojiBtn != null) toolbarEmojiBtn.setVisibility(iconVis);
+        if (toolbarClipboardBtn != null) toolbarClipboardBtn.setVisibility(iconVis);
+        if (toolbarSettingsBtn != null) toolbarSettingsBtn.setVisibility(iconVis);
     }
 
     private void buildQuickToolsPanel() {
@@ -673,10 +732,14 @@ public class VaaniInputMethodService extends InputMethodService {
             syncPanelVisibility();
             openSettingsCategory(SettingsCategoryActivity.CAT_VOICE);
         }));
-        row3.addView(createVoiceActionBtn("📋 Logs", "Open diagnostic logs", v -> {
-            closeAllSubPanels();
-            syncPanelVisibility();
-            openLogViewer();
+        row3.addView(createVoiceActionBtn("🌐 Script: " + shortToolbarModeName(prefs.getScriptMode()),
+                "Switch script separation mode", v -> {
+            ScriptSeparatorEngine.ScriptMode next = prefs.cycleScriptMode();
+            syncVoiceConfig();
+            rebuildQuickToolsPanel();
+            rebuildKeyboardRows();
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            announceSmart(describeScriptMode(next));
         }));
         row3.addView(createVoiceActionBtn("⚙ Settings", "Open VaaniKey settings", v -> {
             closeAllSubPanels();
@@ -1095,23 +1158,17 @@ public class VaaniInputMethodService extends InputMethodService {
                 toolbarMicBtn.setText("🎙");
                 toolbarMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 22));
                 toolbarMicBtn.setTextColor(palette.micActiveText);
-                toolbarMicBtn.setContentDescription(isHindiAnn()
-                        ? "रिकॉर्डिंग चालू है। बोलते रहें, छोड़ने पर टेक्स्ट लिखा जाएगा।"
-                        : "Recording while held. Release to finish and insert text.");
+                toolbarMicBtn.setContentDescription("Recording while held. Release to finish and insert text.");
             } else if (listening) {
                 toolbarMicBtn.setText("⏹");
                 toolbarMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 22));
                 toolbarMicBtn.setTextColor(palette.micActiveText);
-                toolbarMicBtn.setContentDescription(isHindiAnn()
-                        ? "वॉइस टाइपिंग चल रही है। रोकने के लिए डबल टैप करें।"
-                        : "Voice typing active. Double tap to stop.");
+                toolbarMicBtn.setContentDescription("Voice input active. Double tap to stop.");
             } else {
                 toolbarMicBtn.setText("🎤");
                 toolbarMicBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.keyBorder, 22));
                 toolbarMicBtn.setTextColor(palette.accentText);
-                toolbarMicBtn.setContentDescription(isHindiAnn()
-                        ? "वॉइस टाइपिंग। चालू करने के लिए डबल टैप करें, या बोलते समय डबल टैप करके दबाए रखें।"
-                        : "Voice typing. Double tap for continuous mode, or double tap and hold while speaking.");
+                toolbarMicBtn.setContentDescription("Voice input. Double tap for continuous mode, or double tap and hold while speaking.");
             }
         }
     }
@@ -1128,22 +1185,6 @@ public class VaaniInputMethodService extends InputMethodService {
             toolbarMenuBtn.setTextColor(subOpen ? palette.accentText : palette.chipText);
         }
 
-        // Clean script mode label (strictly English/ASCII — never injects Hindi letters into English UI)
-        ScriptSeparatorEngine.ScriptMode mode = prefs.getScriptMode();
-        String modeLabel;
-        if (mode == ScriptSeparatorEngine.ScriptMode.MIXED) {
-            modeLabel = "Mix";
-        } else if (mode == ScriptSeparatorEngine.ScriptMode.PURE_NATIVE) {
-            LanguageProfile profile = LanguageProfile.getById(prefs.getActiveLanguage());
-            modeLabel = profile.isIndic ? "Native" : profile.englishName;
-        } else {
-            modeLabel = "EN";
-        }
-        toolbarModeBtn.setText(modeLabel);
-        toolbarModeBtn.setBackground(makeKeyBg(palette.chipBg, palette.keyPressedBg, palette.keyBorder, 18));
-        toolbarModeBtn.setTextColor(palette.chipText);
-        toolbarModeBtn.setContentDescription(describeScriptMode(mode) + ". Double tap to change mode.");
-
         // Undo Button
         boolean hasUndo = !undoStack.isEmpty();
         toolbarUndoBtn.setEnabled(hasUndo);
@@ -1152,7 +1193,18 @@ public class VaaniInputMethodService extends InputMethodService {
         toolbarUndoBtn.setTextColor(palette.chipText);
         toolbarUndoBtn.setContentDescription(hasUndo ? "Undo" : "Nothing to undo");
 
-        // Settings button styling
+        if (toolbarEmojiBtn != null) {
+            toolbarEmojiBtn.setBackground(makeKeyBg(
+                    emojiPanelVisible ? palette.accentBg : palette.chipBg,
+                    palette.keyPressedBg, palette.keyBorder, 22));
+            toolbarEmojiBtn.setTextColor(emojiPanelVisible ? palette.accentText : palette.chipText);
+        }
+        if (toolbarClipboardBtn != null) {
+            toolbarClipboardBtn.setBackground(makeKeyBg(
+                    clipboardPanelVisible ? palette.accentBg : palette.chipBg,
+                    palette.keyPressedBg, palette.keyBorder, 22));
+            toolbarClipboardBtn.setTextColor(clipboardPanelVisible ? palette.accentText : palette.chipText);
+        }
         if (toolbarSettingsBtn != null) {
             toolbarSettingsBtn.setBackground(makeKeyBg(palette.chipBg, palette.keyPressedBg, palette.keyBorder, 22));
             toolbarSettingsBtn.setTextColor(palette.chipText);
@@ -1313,10 +1365,8 @@ public class VaaniInputMethodService extends InputMethodService {
         String shiftLabel = capsLock ? "⇪" : (currentLayer == KeyLayer.ALPHA_SHIFTED ? "⬆" : "⇧");
         Button shiftBtn = createKeyButton(shiftLabel, true, 1.5f, heightPx, fontSizeSp);
         shiftBtn.setContentDescription(capsLock
-                ? (isHindiAnn() ? "कैप्स लॉक चालू" : "Caps lock on")
-                : (currentLayer == KeyLayer.ALPHA_SHIFTED
-                ? (isHindiAnn() ? "शिफ्ट चालू" : "Shift on")
-                : (isHindiAnn() ? "शिफ्ट बंद" : "Shift off")));
+                ? "Caps lock on"
+                : (currentLayer == KeyLayer.ALPHA_SHIFTED ? "Shift on" : "Shift off"));
         shiftBtn.setOnClickListener(v -> {
             feedback.vibrateKey(prefs.isHapticEnabled());
             if (capsLock) {
@@ -1631,7 +1681,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private Button buildBackspaceButton(float weight, int heightPx, int fontSizeSp) {
         Button backBtn = createKeyButton("⌫", true, weight, heightPx, Math.max(17, fontSizeSp));
-        backBtn.setContentDescription(isHindiAnn() ? "हटाएं" : "Delete");
+        backBtn.setContentDescription("Delete");
         FeedbackHelper.applyActionLabels(backBtn,
                 "Delete character",
                 "Delete word or repeat delete");
@@ -1716,7 +1766,7 @@ public class VaaniInputMethodService extends InputMethodService {
             ic.deleteSurroundingText(deleteLen, 0);
             rebuildToolbarAndStrip();
             feedback.vibrateKey(prefs.isHapticEnabled());
-            announceSmart(isHindiAnn() ? "पिछला शब्द हटाया गया" : "Deleted last word");
+            announceSmart("Deleted last word");
         }
     }
 
@@ -1736,13 +1786,13 @@ public class VaaniInputMethodService extends InputMethodService {
                 after != null ? after.length() : 0);
         rebuildToolbarAndStrip();
         feedback.vibrateKey(prefs.isHapticEnabled());
-        announceSmart(isHindiAnn() ? "पूरा टेक्स्ट साफ किया गया" : "Cleared all text");
+        announceSmart("Cleared all text");
     }
 
     private void performUndo() {
         clearComposingPreview();
         if (undoStack.isEmpty()) {
-            announceSmart(isHindiAnn() ? "वापस करने के लिए कुछ नहीं है" : "Nothing to undo");
+            announceSmart("Nothing to undo");
             return;
         }
         InputConnection ic = getCurrentInputConnection();
@@ -1755,7 +1805,7 @@ public class VaaniInputMethodService extends InputMethodService {
         }
         rebuildToolbarAndStrip();
         feedback.vibrateKey(prefs.isHapticEnabled());
-        announceSmart(isHindiAnn() ? "अंडू पूरा हुआ" : "Undo complete");
+        announceSmart("Undo complete");
     }
 
     private void commitDictatedText(String text) {
@@ -1823,7 +1873,7 @@ public class VaaniInputMethodService extends InputMethodService {
         if (toolbarUndoBtn != null) {
             toolbarUndoBtn.setEnabled(true);
             toolbarUndoBtn.setAlpha(1.0f);
-            toolbarUndoBtn.setContentDescription(isHindiAnn() ? "पिछला बदलाव वापस करें" : "Undo last voice action");
+            toolbarUndoBtn.setContentDescription("Undo last voice action");
         }
     }
 
@@ -1918,7 +1968,7 @@ public class VaaniInputMethodService extends InputMethodService {
                 voiceController.stop();
                 feedback.vibrateMicStop(prefs.isHapticEnabled());
                 feedback.playMicStopCue(prefs.isSoundCuesEnabled());
-                announceSmart(isHindiAnn() ? "वॉइस टाइपिंग रुक गई" : "Voice typing stopped");
+                announceSmart("Voice typing stopped");
                 updateMicButtonOnly();
                 return true;
             }
@@ -1939,11 +1989,8 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private void startPushToTalk(String sourceTag) {
         closeQuickToolsIfOpen();
-        if (!voicePanelVisible) {
-            voicePanelVisible = true;
-            keysContainer.setVisibility(View.GONE);
-            voicePanel.setVisibility(View.VISIBLE);
-        }
+        voicePanelVisible = false;
+        syncPanelVisibility();
         pushToTalkActive = true;
         pttAwaitingReleaseFlush = false;
         pttStartMs = System.currentTimeMillis();
@@ -1992,13 +2039,11 @@ public class VaaniInputMethodService extends InputMethodService {
         }
         if (voiceController.isListening()) {
             voiceController.stop();
+            setToolbarVoiceStatus(null, false);
         } else {
             voiceController.setPushToTalkMode(false);
-            if (!voicePanelVisible) {
-                voicePanelVisible = true;
-                keysContainer.setVisibility(View.GONE);
-                voicePanel.setVisibility(View.VISIBLE);
-            }
+            voicePanelVisible = false;
+            syncPanelVisibility();
             startVoiceIfAllowed();
         }
         // Update mic button in-place so TalkBack focus stays steady
@@ -2015,16 +2060,14 @@ public class VaaniInputMethodService extends InputMethodService {
             announceSmart("Voice typing is turned off in settings.");
             return;
         }
-        if (!voicePanelVisible) {
-            voicePanelVisible = true;
-            keysContainer.setVisibility(View.GONE);
-            voicePanel.setVisibility(View.VISIBLE);
-        }
+        voicePanelVisible = false;
+        syncPanelVisibility();
         if (voiceController.isListening()) {
             voiceController.stop();
+            setToolbarVoiceStatus(null, false);
             feedback.vibrateMicStop(prefs.isHapticEnabled());
             feedback.playMicStopCue(prefs.isSoundCuesEnabled());
-            announceSmart(isHindiAnn() ? "वॉइस टाइपिंग रुक गई" : "Voice typing stopped");
+            announceSmart("Voice typing stopped");
         } else {
             voiceController.setPushToTalkMode(false);
             startVoiceIfAllowed();
@@ -2050,8 +2093,9 @@ public class VaaniInputMethodService extends InputMethodService {
             feedback.vibrateMicStart(prefs.isHapticEnabled());
             feedback.playMicStartCue(prefs.isSoundCuesEnabled());
             lastPartialText = "";
+            setToolbarVoiceStatus(pushToTalkActive ? "🎙 Hold & speak…" : "Listening…", false);
             if (voicePreviewText != null) {
-                voicePreviewText.setText("Speak naturally… (e.g. \"मुझे Android phone चाहिए\")");
+                voicePreviewText.setText("Listening…");
             }
         }
     }
@@ -2091,7 +2135,7 @@ public class VaaniInputMethodService extends InputMethodService {
         closeAllSubPanels();
         syncPanelVisibility();
         rebuildToolbarAndStrip();
-        announceSmart(isHindiAnn() ? "कीबोर्ड कीज़ चालू" : "Keyboard keys shown");
+        announceSmart("Keyboard keys shown");
     }
 
     private void switchLanguage(String langId) {
@@ -2103,9 +2147,7 @@ public class VaaniInputMethodService extends InputMethodService {
         rebuildAll();
         feedback.vibrateKey(prefs.isHapticEnabled());
         LanguageProfile lp = LanguageProfile.getById(langId);
-        announceSmart(isHindiAnn()
-                ? "भाषा बदली गई: " + lp.nativeName
-                : "Switched to " + lp.getDisplayLabel());
+        announceSmart("Switched to " + lp.englishName);
     }
 
     private void cycleNextLanguage() {
@@ -2143,16 +2185,12 @@ public class VaaniInputMethodService extends InputMethodService {
             voiceBigMicBtn.setText("🎙  Release to Insert Text");
             voiceBigMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 14));
             voiceBigMicBtn.setTextColor(palette.micActiveText);
-            voiceBigMicBtn.setContentDescription(isHindiAnn()
-                    ? "रिकॉर्डिंग चालू है। बोलते रहें, छोड़ने पर पूरा टेक्स्ट लिखा जाएगा।"
-                    : "Recording while held. Keep speaking and release to insert text.");
+            voiceBigMicBtn.setContentDescription("Recording while held. Keep speaking and release to insert text.");
         } else if (listening) {
             voiceBigMicBtn.setText("⏹  Tap to Stop Listening");
             voiceBigMicBtn.setBackground(makeKeyBg(palette.micActiveBg, palette.micActiveBg, palette.focusBorder, 14));
             voiceBigMicBtn.setTextColor(palette.micActiveText);
-            voiceBigMicBtn.setContentDescription(isHindiAnn()
-                    ? "वॉइस टाइपिंग चल रही है। रोकने के लिए डबल टैप करें।"
-                    : "Listening actively. Double tap to stop voice typing.");
+            voiceBigMicBtn.setContentDescription("Listening actively. Double tap to stop voice typing.");
         } else {
             String voiceBadge = (lastResolvedVoiceConfig != null && lastResolvedVoiceConfig.allowAutoSwitch)
                     ? "Auto"
@@ -2161,9 +2199,7 @@ public class VaaniInputMethodService extends InputMethodService {
             voiceBigMicBtn.setText("🎤  Tap or Hold to Speak (" + voiceBadge + ")");
             voiceBigMicBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 14));
             voiceBigMicBtn.setTextColor(palette.accentText);
-            voiceBigMicBtn.setContentDescription(isHindiAnn()
-                    ? voiceBadge + " में बोलने के लिए डबल टैप करें, या बोलते समय डबल टैप करके दबाए रखें।"
-                    : "Voice ready (" + voiceBadge + "). Double tap for continuous mode, or double tap and hold while speaking.");
+            voiceBigMicBtn.setContentDescription("Voice ready (" + voiceBadge + "). Double tap for continuous mode, or double tap and hold while speaking.");
         }
     }
 
@@ -2452,24 +2488,26 @@ public class VaaniInputMethodService extends InputMethodService {
             case EditorInfo.IME_ACTION_GO: return "Go";
             case EditorInfo.IME_ACTION_NEXT: return "Next field";
             case EditorInfo.IME_ACTION_DONE: return "Done";
-            default: return isHindiAnn() ? "नई लाइन" : "New line";
+            default: return "New line";
         }
     }
 
     private String describeScriptMode(ScriptSeparatorEngine.ScriptMode mode) {
         switch (mode) {
             case MIXED:
-                return isHindiAnn()
-                        ? "मिक्स स्क्रिप्ट मोड: भारतीय शब्द अपनी भाषा में और अंग्रेजी शब्द English में"
-                        : "Mixed script mode: native words in native script and English words in Latin script";
+                return "Mixed script mode";
             case PURE_NATIVE:
-                return isHindiAnn()
-                        ? "शुद्ध भाषा मोड: केवल चुनी हुई भाषा की लिपि"
-                        : "Pure native mode: strictly selected language script";
+                return "Native script mode";
             default:
-                return isHindiAnn()
-                        ? "केवल अंग्रेजी मोड"
-                        : "Pure English mode";
+                return "English only mode";
+        }
+    }
+
+    private String shortToolbarModeName(ScriptSeparatorEngine.ScriptMode mode) {
+        switch (mode) {
+            case MIXED: return "Mix";
+            case PURE_NATIVE: return "Native";
+            default: return "EN";
         }
     }
 
@@ -2569,6 +2607,7 @@ public class VaaniInputMethodService extends InputMethodService {
                         customDict,
                         prefs.isUsePurnaViram());
                 VaaniLogger.voice("PTT_HOLD", "buffered " + VaaniLogger.describeText(mergedRaw, isPasswordField));
+                setToolbarVoiceStatus((pttAwaitingReleaseFlush ? "Finishing… " : "🎙 ") + preview, false);
                 if (voicePreviewText != null) {
                     voicePreviewText.setText((pttAwaitingReleaseFlush ? "⏳ Finishing… " : "🎙 Hold… ") + preview);
                 }
@@ -2597,6 +2636,9 @@ public class VaaniInputMethodService extends InputMethodService {
                     String preview = dictationBuffer.previewWithoutOverlap(separated);
                     VaaniLogger.voice("HOLD", "waiting for full sentence "
                             + VaaniLogger.describeText(mergedRaw, isPasswordField));
+                    if (!preview.isEmpty()) {
+                        setToolbarVoiceStatus("… " + preview, false);
+                    }
                     if (voicePreviewText != null && !preview.isEmpty()) {
                         voicePreviewText.setText("⏳ " + preview + " …");
                     }
@@ -2732,6 +2774,11 @@ public class VaaniInputMethodService extends InputMethodService {
                 pttAwaitingReleaseFlush = false;
                 flushPendingSentence(wasPtt ? "ptt-release" : "state-idle");
                 clearComposingPreview();
+                if (!toolbarPopupFallbackReady) {
+                    setToolbarVoiceStatus(null, false);
+                }
+            } else {
+                setToolbarVoiceStatus(pushToTalkActive ? "🎙 Hold & speak…" : "Listening…", false);
             }
             updateVoicePanelVisualState(listening, statusMessage);
             // Update mic button in-place so TalkBack focus is NOT lost mid-dictation
@@ -2767,6 +2814,9 @@ public class VaaniInputMethodService extends InputMethodService {
                     prefs.isUsePurnaViram(),
                     dictationBuffer.shouldCapitalizeNextChunk());
             String preview = dictationBuffer.previewWithoutOverlap(separated);
+            if (!preview.isEmpty()) {
+                setToolbarVoiceStatus((pushToTalkActive ? "🎙 " : "") + preview, false);
+            }
             if (voicePreviewText != null && !preview.isEmpty()) {
                 if (pushToTalkActive) {
                     voicePreviewText.setText("🎙 Hold… " + preview);
@@ -2827,6 +2877,11 @@ public class VaaniInputMethodService extends InputMethodService {
             feedback.playErrorCue(prefs.isSoundCuesEnabled());
             updateVoicePanelVisualState(false, message);
             updateMicButtonOnly();
+            if (suggestPopupFallback) {
+                setToolbarVoiceStatus("Mic unavailable — tap here for Popup Mic", true);
+            } else {
+                setToolbarVoiceStatus(null, false);
+            }
             if (voicePopupBtn != null && suggestPopupFallback) {
                 voicePopupBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 8));
                 voicePopupBtn.setTextColor(palette.accentText);
