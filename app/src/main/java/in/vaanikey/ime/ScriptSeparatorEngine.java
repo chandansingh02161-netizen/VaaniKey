@@ -1309,6 +1309,70 @@ public final class ScriptSeparatorEngine {
         return process(rawText, languageId, mode, customDictionary, usePurnaViramForIndic, true);
     }
 
+    /**
+     * Detects the dominant non-Latin script in raw speech text so mixed-script separation
+     * and punctuation rules always match what was actually SPOKEN — even when the manual
+     * typing keyboard is set to English ("en").
+     */
+    public static String detectEffectiveLanguageId(String text, String fallbackLangId) {
+        String fallback = (fallbackLangId != null && !fallbackLangId.isEmpty()) ? fallbackLangId : "hi";
+        if (text == null || text.isEmpty()) {
+            return fallback;
+        }
+        int deva = 0, beng = 0, guru = 0, gujr = 0, orya = 0, taml = 0, telu = 0, knda = 0, mlym = 0, arab = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '\u0900' && c <= '\u097F') deva++;
+            else if (c >= '\u0980' && c <= '\u09FF') beng++;
+            else if (c >= '\u0A00' && c <= '\u0A7F') guru++;
+            else if (c >= '\u0A80' && c <= '\u0AFF') gujr++;
+            else if (c >= '\u0B00' && c <= '\u0B7F') orya++;
+            else if (c >= '\u0B80' && c <= '\u0BFF') taml++;
+            else if (c >= '\u0C00' && c <= '\u0C7F') telu++;
+            else if (c >= '\u0C80' && c <= '\u0CFF') knda++;
+            else if (c >= '\u0D00' && c <= '\u0D7F') mlym++;
+            else if ((c >= '\u0600' && c <= '\u06FF') || (c >= '\u0750' && c <= '\u077F')) arab++;
+        }
+        int max = deva;
+        String winner = "deva";
+        if (beng > max) { max = beng; winner = "beng"; }
+        if (guru > max) { max = guru; winner = "guru"; }
+        if (gujr > max) { max = gujr; winner = "gujr"; }
+        if (orya > max) { max = orya; winner = "orya"; }
+        if (taml > max) { max = taml; winner = "taml"; }
+        if (telu > max) { max = telu; winner = "telu"; }
+        if (knda > max) { max = knda; winner = "knda"; }
+        if (mlym > max) { max = mlym; winner = "mlym"; }
+        if (arab > max) { max = arab; winner = "arab"; }
+
+        if (max == 0) {
+            return fallback;
+        }
+        switch (winner) {
+            case "deva":
+                if ("hi".equals(fallback) || "mr".equals(fallback) || "ne".equals(fallback)
+                        || "sa".equals(fallback) || "kok".equals(fallback) || "mai".equals(fallback)
+                        || "doi".equals(fallback) || "brx".equals(fallback)) {
+                    return fallback;
+                }
+                return "hi";
+            case "beng":
+                return ("as".equals(fallback) || "mni".equals(fallback)) ? fallback : "bn";
+            case "guru": return "pa";
+            case "gujr": return "gu";
+            case "orya": return "or";
+            case "taml": return "ta";
+            case "telu": return "te";
+            case "knda": return "kn";
+            case "mlym": return "ml";
+            case "arab":
+                return ("ur".equals(fallback) || "ar".equals(fallback) || "fa".equals(fallback)
+                        || "ks".equals(fallback) || "sd".equals(fallback)) ? fallback : "ur";
+            default:
+                return fallback;
+        }
+    }
+
     public static String process(
             String rawText,
             String languageId,
@@ -1319,6 +1383,9 @@ public final class ScriptSeparatorEngine {
         if (rawText == null || rawText.trim().isEmpty()) {
             return "";
         }
+        String effectiveLangId = (mode == ScriptMode.MIXED)
+                ? detectEffectiveLanguageId(rawText, languageId)
+                : languageId;
 
         // Preserve deliberate line breaks inserted by spoken commands ("new line", "new paragraph")
         String[] lines = rawText.split("\n", -1);
@@ -1333,14 +1400,14 @@ public final class ScriptSeparatorEngine {
             }
             String processedLine;
             if (mode == ScriptMode.PURE_NATIVE) {
-                processedLine = cleanupPunctuationSpacing(line, languageId, mode, usePurnaViramForIndic);
+                processedLine = cleanupPunctuationSpacing(line, effectiveLangId, mode, usePurnaViramForIndic);
             } else if (mode == ScriptMode.PURE_ENGLISH) {
-                processedLine = applyMappings(line, languageId, customDictionary, true);
+                processedLine = applyMappings(line, effectiveLangId, customDictionary, true);
                 processedLine = cleanupPunctuationSpacing(processedLine, "en", mode, false);
             } else {
                 // MIXED mode: keep native words in native script and English words in Latin script
-                processedLine = applyMappings(line, languageId, customDictionary, false);
-                processedLine = cleanupPunctuationSpacing(processedLine, languageId, mode, usePurnaViramForIndic);
+                processedLine = applyMappings(line, effectiveLangId, customDictionary, false);
+                processedLine = cleanupPunctuationSpacing(processedLine, effectiveLangId, mode, usePurnaViramForIndic);
             }
             out.append(processedLine);
         }

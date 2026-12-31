@@ -57,6 +57,12 @@ public final class VaaniPrefs {
     private static final String KEY_USE_VOICE_TYPING = "use_voice_typing";
     private static final String KEY_MULTILINGUAL_TYPING = "multilingual_typing";
     private static final String KEY_SHOW_LANG_SWITCH_KEY = "show_lang_switch_key";
+    private static final String KEY_SHOW_EMOJI_KEY = "show_emoji_key";
+    private static final String KEY_POPUP_ON_KEYPRESS = "popup_on_keypress";
+    private static final String KEY_ONE_HANDED_MODE = "one_handed_mode";
+    private static final String KEY_CLIPBOARD_ENABLED = "clipboard_enabled";
+    private static final String KEY_CLIPBOARD_HISTORY = "clipboard_history_v1";
+    private static final String KEY_RECENT_EMOJIS = "recent_emojis_v1";
     private static final String KEY_LANG_LAYOUT_PREFIX = "lang_layout_";
 
     private final SharedPreferences prefs;
@@ -262,11 +268,21 @@ public final class VaaniPrefs {
     }
 
     public boolean isAutoLangSwitch() {
-        return prefs.getBoolean(KEY_AUTO_LANG_SWITCH, false);
+        return prefs.getBoolean(KEY_AUTO_LANG_SWITCH, true);
     }
 
     public void setAutoLangSwitch(boolean value) {
         prefs.edit().putBoolean(KEY_AUTO_LANG_SWITCH, value).apply();
+    }
+
+    public String getVoiceLanguageMode() {
+        String v = prefs.getString("voice_language_mode", VoiceLocaleResolver.MODE_AUTO);
+        return (v != null && !v.trim().isEmpty()) ? v.trim() : VoiceLocaleResolver.MODE_AUTO;
+    }
+
+    public void setVoiceLanguageMode(String mode) {
+        String safe = (mode != null && !mode.trim().isEmpty()) ? mode.trim() : VoiceLocaleResolver.MODE_AUTO;
+        prefs.edit().putString("voice_language_mode", safe).apply();
     }
 
     public String getSpeechEngineComponent() {
@@ -399,15 +415,78 @@ public final class VaaniPrefs {
         prefs.edit().putBoolean(KEY_SHOW_LANG_SWITCH_KEY, value).apply();
     }
 
+    public boolean isShowEmojiKey() {
+        return prefs.getBoolean(KEY_SHOW_EMOJI_KEY, true);
+    }
+
+    public void setShowEmojiKey(boolean value) {
+        prefs.edit().putBoolean(KEY_SHOW_EMOJI_KEY, value).apply();
+    }
+
+    public boolean isPopupOnKeypress() {
+        return prefs.getBoolean(KEY_POPUP_ON_KEYPRESS, true);
+    }
+
+    public void setPopupOnKeypress(boolean value) {
+        prefs.edit().putBoolean(KEY_POPUP_ON_KEYPRESS, value).apply();
+    }
+
+    public String getOneHandedMode() {
+        String v = prefs.getString(KEY_ONE_HANDED_MODE, "OFF");
+        if ("LEFT".equals(v) || "RIGHT".equals(v)) return v;
+        return "OFF";
+    }
+
+    public void setOneHandedMode(String mode) {
+        String safe = ("LEFT".equals(mode) || "RIGHT".equals(mode)) ? mode : "OFF";
+        prefs.edit().putString(KEY_ONE_HANDED_MODE, safe).apply();
+    }
+
+    public boolean isClipboardEnabled() {
+        return prefs.getBoolean(KEY_CLIPBOARD_ENABLED, true);
+    }
+
+    public void setClipboardEnabled(boolean value) {
+        prefs.edit().putBoolean(KEY_CLIPBOARD_ENABLED, value).apply();
+    }
+
+    public List<ClipboardHistoryHelper.ClipEntry> getClipboardHistory() {
+        return ClipboardHistoryHelper.deserialize(prefs.getString(KEY_CLIPBOARD_HISTORY, ""));
+    }
+
+    public void setClipboardHistory(List<ClipboardHistoryHelper.ClipEntry> entries) {
+        prefs.edit().putString(KEY_CLIPBOARD_HISTORY, ClipboardHistoryHelper.serialize(entries)).apply();
+    }
+
+    public void addClipboardClip(String text, boolean isSensitive) {
+        if (!isClipboardEnabled()) return;
+        List<ClipboardHistoryHelper.ClipEntry> updated = ClipboardHistoryHelper.addClip(
+                getClipboardHistory(), text, isSensitive, System.currentTimeMillis());
+        setClipboardHistory(updated);
+    }
+
+    public List<String> getRecentEmojis() {
+        return EmojiCatalog.deserializeRecents(prefs.getString(KEY_RECENT_EMOJIS, ""));
+    }
+
+    public void recordRecentEmoji(String emoji) {
+        List<String> updated = EmojiCatalog.recordRecent(getRecentEmojis(), emoji);
+        prefs.edit().putString(KEY_RECENT_EMOJIS, EmojiCatalog.serializeRecents(updated)).apply();
+    }
+
+    public void clearRecentEmojis() {
+        prefs.edit().remove(KEY_RECENT_EMOJIS).apply();
+    }
+
     public String getLanguageLayout(String langId) {
-        if (langId == null) return "default";
-        return prefs.getString(KEY_LANG_LAYOUT_PREFIX + langId, "default");
+        if (langId == null) return "";
+        return prefs.getString(KEY_LANG_LAYOUT_PREFIX + langId, "");
     }
 
     public void setLanguageLayout(String langId, String layoutId) {
         if (langId == null) return;
         prefs.edit().putString(KEY_LANG_LAYOUT_PREFIX + langId,
-                (layoutId != null && !layoutId.isEmpty()) ? layoutId : "default").apply();
+                (layoutId != null && !layoutId.isEmpty()) ? layoutId : "").apply();
     }
 
     public Map<String, String> getCustomDictionary() {

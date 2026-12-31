@@ -166,6 +166,8 @@ public final class VoiceTypingController {
     private boolean preferOffline = false;
     private boolean enableAutoFormatting = true;
     private boolean enableAutoLangSwitch = false;
+    private boolean autoLangSwitchDisabledForRun = false;
+    private ArrayList<String> allowedDetectionLocales = new ArrayList<>();
     private boolean configuredOnce = false;
     private String activeLocale = "hi-IN";
     private int silenceTimeoutMs = 3500;
@@ -328,6 +330,19 @@ public final class VoiceTypingController {
             boolean autoLangSwitch,
             String engineComponentFlat,
             int silenceTimeoutMs) {
+        configure(locale, continuous, preferOffline, autoFormatting, autoLangSwitch,
+                engineComponentFlat, silenceTimeoutMs, null);
+    }
+
+    public void configure(
+            String locale,
+            boolean continuous,
+            boolean preferOffline,
+            boolean autoFormatting,
+            boolean autoLangSwitch,
+            String engineComponentFlat,
+            int silenceTimeoutMs,
+            List<String> allowedLocales) {
         String cleanLocale = (locale != null && !locale.isEmpty()) ? locale : "hi-IN";
         String cleanEngine = engineComponentFlat != null ? engineComponentFlat : "";
 
@@ -339,6 +354,14 @@ public final class VoiceTypingController {
         this.preferOffline = preferOffline;
         this.enableAutoFormatting = autoFormatting;
         this.enableAutoLangSwitch = autoLangSwitch;
+        this.allowedDetectionLocales = new ArrayList<>();
+        if (allowedLocales != null) {
+            for (String loc : allowedLocales) {
+                if (loc != null && !loc.trim().isEmpty() && !this.allowedDetectionLocales.contains(loc.trim())) {
+                    this.allowedDetectionLocales.add(loc.trim());
+                }
+            }
+        }
         this.silenceTimeoutMs = Math.max(1800, Math.min(8000, silenceTimeoutMs));
 
         boolean isInitial = !this.configuredOnce;
@@ -370,6 +393,7 @@ public final class VoiceTypingController {
     }
 
     private void resetFallbackState() {
+        this.autoLangSwitchDisabledForRun = false;
         this.useMinimalIntent = false;
         this.useOnDeviceRecognizer = false;
         this.onDeviceMinimalTried = false;
@@ -902,25 +926,38 @@ public final class VoiceTypingController {
                     new ArrayList<>(Arrays.asList("VaaniKey", "Android", "WhatsApp", "YouTube", "Google", "TalkBack")));
         }
 
-        // Android 14+ (API 34): Opt-in auto language switch (requires downloaded offline packs)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && enableAutoLangSwitch) {
+        // Android 14+ (API 34): Automatic language detection & switch across enabled locales.
+        // Safely skipped for the current run if the engine reports error 12/13 (missing offline pack).
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                && enableAutoLangSwitch && !autoLangSwitchDisabledForRun) {
             ArrayList<String> allowed = new ArrayList<>();
-            allowed.add(activeLocale);
+            if (allowedDetectionLocales != null && !allowedDetectionLocales.isEmpty()) {
+                for (String loc : allowedDetectionLocales) {
+                    if (loc != null && !loc.isEmpty() && !allowed.contains(loc)) {
+                        allowed.add(loc);
+                    }
+                }
+            }
+            if (!allowed.contains(activeLocale)) {
+                allowed.add(0, activeLocale);
+            }
             boolean isIndianLocale = activeLocale.toUpperCase(Locale.ROOT).endsWith("-IN")
                     || activeLocale.startsWith("ne-") || activeLocale.startsWith("sa-");
-            if (isIndianLocale) {
-                if (!"en-IN".equalsIgnoreCase(activeLocale)) allowed.add("en-IN");
-                if (!"hi-IN".equalsIgnoreCase(activeLocale) && allowed.size() < 3) allowed.add("hi-IN");
-            } else if (!activeLocale.toLowerCase(Locale.ROOT).startsWith("en-")) {
+            if (isIndianLocale && !allowed.contains("en-IN")) {
+                allowed.add("en-IN");
+            } else if (!isIndianLocale && !activeLocale.toLowerCase(Locale.ROOT).startsWith("en-")
+                    && !allowed.contains("en-US")) {
                 allowed.add("en-US");
             }
-            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
-            intent.putExtra(
-                    RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
-                    RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
-            intent.putStringArrayListExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
-                    allowed);
+            if (allowed.size() >= 2) {
+                intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
+                intent.putExtra(
+                        RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
+                        RecognizerIntent.LANGUAGE_SWITCH_BALANCED);
+                intent.putStringArrayListExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                        allowed);
+            }
         }
 
         // Match Android RecognizerIntent spec: MINIMUM as int, silence lengths as long
@@ -1393,8 +1430,17 @@ public final class VoiceTypingController {
                 return;
             }
 
-            // Language not supported / missing offline pack (12/13): skip minimal retry & advance engine
+            // Language not supported / missing offline pack (12/13):
+            // First try disabling API 34+ multi-language detection so primary locale still works seamlessly!
             if (error == 12 || error == 13) {
+                if (enableAutoLangSwitch && !autoLangSwitchDisabledForRun) {
+                    autoLangSwitchDisabledForRun = true;
+                    VaaniLogger.voice("LANG_DET_FALLBACK", attemptId + " " + errDesc
+                            + " -> retrying without langDet on locale=" + activeLocale);
+                    detachAndDestroyAsync("langdet-fallback");
+                    scheduleRestart(220, "langdet-fallback-" + error, true);
+                    return;
+                }
                 consecutiveHardErrors++;
                 if (tryAdvanceFallback(errDesc, true, true)) {
                     return;

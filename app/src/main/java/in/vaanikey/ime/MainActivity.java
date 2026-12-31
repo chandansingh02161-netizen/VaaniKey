@@ -51,7 +51,9 @@ public class MainActivity extends Activity {
     private SettingsUi.NavRow themeRow;
     private SettingsUi.NavRow textCorrectionRow;
     private SettingsUi.NavRow voiceRow;
+    private SettingsUi.NavRow clipboardRow;
     private SettingsUi.NavRow dictionaryRow;
+    private SettingsUi.NavRow emojisRow;
     private SettingsUi.NavRow accessibilityRow;
     private SettingsUi.NavRow testRow;
     private SettingsUi.NavRow logsRow;
@@ -210,9 +212,19 @@ public class MainActivity extends Activity {
         settingsGroup.addView(voiceRow.root);
         settingsGroup.addView(SettingsUi.divider(this));
 
+        clipboardRow = SettingsUi.navRow(this, "📋", "Clipboard", "",
+                v -> openCategory(SettingsCategoryActivity.CAT_CLIPBOARD));
+        settingsGroup.addView(clipboardRow.root);
+        settingsGroup.addView(SettingsUi.divider(this));
+
         dictionaryRow = SettingsUi.navRow(this, "Aa", "Dictionary", "",
                 v -> startActivity(new Intent(this, DictionaryActivity.class)));
         settingsGroup.addView(dictionaryRow.root);
+        settingsGroup.addView(SettingsUi.divider(this));
+
+        emojisRow = SettingsUi.navRow(this, "☺", "Emojis", "",
+                v -> openCategory(SettingsCategoryActivity.CAT_EMOJIS));
+        settingsGroup.addView(emojisRow.root);
         settingsGroup.addView(SettingsUi.divider(this));
 
         accessibilityRow = SettingsUi.navRow(this, "♿", "Accessibility & TalkBack", "",
@@ -313,11 +325,13 @@ public class MainActivity extends Activity {
         languagesRow.setSummary(langNames + "  •  " + LanguageProfile.getAll().size() + " available");
 
         // Preferences summary
-        String heightName = prefs.getKeyHeightDp() <= 46 ? "Compact"
+        String heightName = prefs.getKeyHeightDp() <= 46 ? "Short"
                 : (prefs.getKeyHeightDp() <= 52 ? "Normal"
-                : (prefs.getKeyHeightDp() <= 60 ? "Large" : "XL"));
-        preferencesRow.setSummary("Keys: " + heightName
+                : (prefs.getKeyHeightDp() <= 60 ? "Tall" : "Extra-tall"));
+        String oneHand = prefs.getOneHandedMode();
+        preferencesRow.setSummary("Height: " + heightName
                 + (prefs.isShowNumberRow() ? " • Number row" : "")
+                + (!"OFF".equals(oneHand) ? (" • One-handed (" + ("LEFT".equals(oneHand) ? "Left" : "Right") + ")") : "")
                 + (prefs.isSoundOnKeypress() ? " • Sound" : "")
                 + (prefs.isHapticEnabled() ? " • Vibration" : ""));
 
@@ -346,11 +360,22 @@ public class MainActivity extends Activity {
                     + (prefs.isPreferOffline() ? " • Offline" : ""));
         }
 
+        // Clipboard summary
+        int clipCount = prefs.getClipboardHistory().size();
+        clipboardRow.setSummary(prefs.isClipboardEnabled()
+                ? ("On • " + clipCount + (clipCount == 1 ? " saved clip" : " saved clips"))
+                : "Off");
+
         // Dictionary summary
         int customCount = prefs.getCustomDictionary().size();
         dictionaryRow.setSummary(customCount + " custom • "
                 + ScriptSeparatorEngine.getTotalBuiltInDictionarySize() + " built-in ("
                 + MultiScriptDictionaries.getSupportedScriptCount() + " scripts)");
+
+        // Emojis summary
+        int recentEmojiCount = prefs.getRecentEmojis().size();
+        emojisRow.setSummary((prefs.isShowEmojiKey() ? "Emoji key on" : "In menu only")
+                + " • " + recentEmojiCount + " recent");
 
         // Accessibility summary
         accessibilityRow.setSummary((prefs.isSilenceTalkBackDuringMic() ? "Silence during mic" : "TalkBack normal")
@@ -383,16 +408,15 @@ public class MainActivity extends Activity {
         String curVer = AppUpdater.getCurrentVersionName(this);
         long curCode = AppUpdater.getCurrentVersionCode(this);
         new AlertDialog.Builder(this)
-                .setTitle("VaaniKey (वाणी की)")
+                .setTitle("VaaniKey")
                 .setMessage("Version: v" + curVer + " (build " + curCode + ")\n\n"
                         + "• Material You & TalkBack-first multilingual voice keyboard\n"
                         + "• " + LanguageProfile.getAll().size() + " working keyboards including all 22 official Indian languages & Hinglish\n"
                         + "• Mixed-script voice typing across " + MultiScriptDictionaries.getSupportedScriptCount() + " Indian/Urdu scripts\n"
+                        + "• Local clipboard history, emoji picker, one-handed mode & inline resize\n"
                         + "• 100% free, zero ads, no cloud tracking\n"
                         + "• Diagnostic logs stay strictly local; password fields are always redacted\n\n"
-                        + "Note: Gboard supports 900+ language varieties. Real-world code-mixed ASR "
-                        + "uses Android's SpeechRecognizer + on-device script dictionaries (not yet a neural "
-                        + "code-switching model).")
+                        + "Note: Real-world code-mixed ASR uses Android's SpeechRecognizer + on-device script dictionaries.")
                 .setPositiveButton("OK", null)
                 .show();
     }
@@ -453,7 +477,8 @@ public class MainActivity extends Activity {
     }
 
     private void setBadge(TextView tv, boolean ok, String okText, String pendingText) {
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
         tv.setText(ok ? okText : pendingText);
-        tv.setTextColor(ok ? SettingsUi.OK_GREEN : SettingsUi.WARN_AMBER);
+        tv.setTextColor(ok ? t.okText : t.warnText);
     }
 }

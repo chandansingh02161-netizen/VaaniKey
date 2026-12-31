@@ -19,7 +19,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -46,6 +45,8 @@ public class SettingsCategoryActivity extends Activity {
     public static final String CAT_THEME = "theme";
     public static final String CAT_TEXT_CORRECTION = "text_correction";
     public static final String CAT_VOICE = "voice";
+    public static final String CAT_CLIPBOARD = "clipboard";
+    public static final String CAT_EMOJIS = "emojis";
     public static final String CAT_ACCESSIBILITY = "accessibility";
     public static final String CAT_TEST_PAD = "test_pad";
     public static final String CAT_UPDATES = "updates";
@@ -133,7 +134,7 @@ public class SettingsCategoryActivity extends Activity {
                 String raw = results.get(0);
                 VoiceCommandProcessor.Result res = VoiceCommandProcessor.processUtterance(
                         raw,
-                        prefs.getActiveLanguage(),
+                        ScriptSeparatorEngine.detectEffectiveLanguageId(raw, prefs.getActiveLanguage()),
                         prefs.getScriptMode(),
                         true,
                         prefs.isSmartPunctuation(),
@@ -173,6 +174,14 @@ public class SettingsCategoryActivity extends Activity {
                 title = "Voice typing";
                 subtitle = "Multi-script dictation, commands & engine";
                 break;
+            case CAT_CLIPBOARD:
+                title = "Clipboard";
+                subtitle = "Recent clips, pinning & privacy";
+                break;
+            case CAT_EMOJIS:
+                title = "Emojis";
+                subtitle = "Emoji key & recents";
+                break;
             case CAT_ACCESSIBILITY:
                 title = "Accessibility & TalkBack";
                 subtitle = "Screen reader comfort & spoken guides";
@@ -187,7 +196,7 @@ public class SettingsCategoryActivity extends Activity {
                 break;
             default:
                 title = "Preferences";
-                subtitle = "Layout, key size, sound & vibration";
+                subtitle = "Keys, layout, sound & vibration";
                 break;
         }
 
@@ -205,9 +214,6 @@ public class SettingsCategoryActivity extends Activity {
         body.setPadding(0, SettingsUi.dp(this, 6), 0, SettingsUi.dp(this, 28));
 
         switch (category) {
-            case CAT_LANGUAGES:
-                populateLanguages(body);
-                break;
             case CAT_THEME:
                 populateTheme(body);
                 break;
@@ -216,6 +222,12 @@ public class SettingsCategoryActivity extends Activity {
                 break;
             case CAT_VOICE:
                 populateVoice(body);
+                break;
+            case CAT_CLIPBOARD:
+                populateClipboard(body);
+                break;
+            case CAT_EMOJIS:
+                populateEmojis(body);
                 break;
             case CAT_ACCESSIBILITY:
                 populateAccessibility(body);
@@ -237,90 +249,80 @@ public class SettingsCategoryActivity extends Activity {
         setContentView(shell);
     }
 
-    private void populateLanguages(LinearLayout body) {
-        // Script Separation Mode
-        body.addView(SettingsUi.groupHeader(this, "Script separation mode"));
-        LinearLayout modeCard = SettingsUi.contentCard(this);
-        RadioGroup modeGroup = new RadioGroup(this);
-        RadioButton rbMixed = SettingsUi.radioRow(this,
-                "Mixed Script (Recommended)\nHindi/Indic + English separately (e.g. मुझे Android phone चाहिए)",
-                "MIXED");
-        RadioButton rbNative = SettingsUi.radioRow(this,
-                "Pure Native Script\nStrictly selected language's own script",
-                "PURE_NATIVE");
-        RadioButton rbEn = SettingsUi.radioRow(this,
-                "Pure English\nStrictly English Latin script",
-                "PURE_ENGLISH");
-        modeGroup.addView(rbMixed);
-        modeGroup.addView(rbNative);
-        modeGroup.addView(rbEn);
-
-        ScriptSeparatorEngine.ScriptMode activeMode = prefs.getScriptMode();
-        if (activeMode == ScriptSeparatorEngine.ScriptMode.PURE_NATIVE) rbNative.setChecked(true);
-        else if (activeMode == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH) rbEn.setChecked(true);
-        else rbMixed.setChecked(true);
-
-        modeGroup.setOnCheckedChangeListener((g, id) -> {
-            RadioButton b = g.findViewById(id);
-            if (b != null && b.getTag() != null) {
-                prefs.setScriptMode(ScriptSeparatorEngine.ScriptMode.fromString(b.getTag().toString()));
-            }
-        });
-        modeCard.addView(modeGroup);
-        body.addView(modeCard, SettingsUi.cardMargins(this));
-
-        // Punctuation style
-        LinearLayout punctCard = SettingsUi.groupCard(this);
-        punctCard.addView(SettingsUi.switchRow(this,
-                "Use Purna Viram (।) for Hindi/Indic",
-                "Turn off to use standard full stop (.) instead",
-                prefs.isUsePurnaViram(), prefs::setUsePurnaViram));
-        body.addView(punctCard, SettingsUi.cardMargins(this));
-
+    private void populateClipboard(LinearLayout body) {
         SettingsUi.Tokens t = SettingsUi.tokens(this);
-        body.addView(SettingsUi.groupHeader(this, "Enabled languages"));
-        LinearLayout langCard = SettingsUi.groupCard(this);
+        body.addView(SettingsUi.groupHeader(this, "Clipboard"));
+        LinearLayout card = SettingsUi.groupCard(this);
+        card.addView(SettingsUi.switchRow(this,
+                "Show recently copied text",
+                "Saves up to " + ClipboardHistoryHelper.MAX_ENTRIES + " recent text clips locally for quick paste from the keyboard menu",
+                prefs.isClipboardEnabled(), prefs::setClipboardEnabled));
+        body.addView(card, SettingsUi.cardMargins(this));
 
-        TextView hint = new TextView(this);
-        hint.setText("Use the globe key or long-press the space bar to switch languages.");
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        hint.setTextColor(t.textSecondary);
-        hint.setPadding(SettingsUi.dp(this, 16), SettingsUi.dp(this, 10), SettingsUi.dp(this, 16), SettingsUi.dp(this, 6));
-        langCard.addView(hint);
+        body.addView(SettingsUi.groupHeader(this, "Manage saved clips"));
+        LinearLayout manageCard = SettingsUi.contentCard(this);
+        TextView countInfo = new TextView(this);
+        int total = prefs.getClipboardHistory().size();
+        countInfo.setText("Currently saved: " + total + (total == 1 ? " clip" : " clips")
+                + " (pinned clips stay until you delete or unpin them).");
+        countInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        countInfo.setTextColor(t.textSecondary);
+        countInfo.setPadding(0, 0, 0, SettingsUi.dp(this, 10));
+        manageCard.addView(countInfo);
 
-        List<String> enabled = new ArrayList<>(prefs.getEnabledLanguages());
-        List<LanguageProfile> all = LanguageProfile.getAll();
-        for (int i = 0; i < all.size(); i++) {
-            LanguageProfile lp = all.get(i);
-            CheckBox cb = new CheckBox(this);
-            cb.setText(lp.getDisplayLabel() + "  [" + lp.voiceLocale + "]");
-            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            cb.setTextColor(t.textPrimary);
-            cb.setMinHeight(SettingsUi.dp(this, 48));
-            cb.setPadding(SettingsUi.dp(this, 8), SettingsUi.dp(this, 6), SettingsUi.dp(this, 16), SettingsUi.dp(this, 6));
-            cb.setChecked(enabled.contains(lp.id));
-            cb.setOnCheckedChangeListener((btn, isChecked) -> {
-                List<String> current = new ArrayList<>(prefs.getEnabledLanguages());
-                if (isChecked) {
-                    if (!current.contains(lp.id)) current.add(lp.id);
-                } else {
-                    if (current.size() <= 1) {
-                        btn.setChecked(true);
-                        Toast.makeText(this, "Keep at least one language enabled.", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    current.remove(lp.id);
-                }
-                prefs.setEnabledLanguages(current);
-            });
-            LinearLayout.LayoutParams cbLp = SettingsUi.matchWrap();
-            cbLp.setMargins(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), 0);
-            langCard.addView(cb, cbLp);
-            if (i < all.size() - 1) {
-                langCard.addView(SettingsUi.divider(this));
-            }
-        }
-        body.addView(langCard, SettingsUi.cardMargins(this));
+        manageCard.addView(SettingsUi.secondaryButton(this, "Clear unpinned clips", v -> {
+            List<ClipboardHistoryHelper.ClipEntry> kept = ClipboardHistoryHelper.clearUnpinned(prefs.getClipboardHistory());
+            prefs.setClipboardHistory(kept);
+            int remaining = kept.size();
+            countInfo.setText("Currently saved: " + remaining + (remaining == 1 ? " clip" : " clips")
+                    + " (pinned clips stay until you delete or unpin them).");
+            Toast.makeText(this, "Cleared unpinned clips", Toast.LENGTH_SHORT).show();
+        }), SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
+
+        manageCard.addView(SettingsUi.secondaryButton(this, "Clear all clips", v -> {
+            prefs.setClipboardHistory(new ArrayList<>());
+            countInfo.setText("Currently saved: 0 clips.");
+            Toast.makeText(this, "All clips cleared", Toast.LENGTH_SHORT).show();
+        }));
+        body.addView(manageCard, SettingsUi.cardMargins(this));
+
+        body.addView(SettingsUi.groupHeader(this, "Privacy"));
+        LinearLayout privCard = SettingsUi.contentCard(this);
+        TextView privNote = new TextView(this);
+        privNote.setText("• Clipboard history stays strictly on your device.\n• Clips marked sensitive (such as passwords on Android 13+) are automatically skipped.");
+        privNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        privNote.setTextColor(t.textSecondary);
+        privNote.setLineSpacing(SettingsUi.dp(this, 3), 1f);
+        privCard.addView(privNote);
+        body.addView(privCard, SettingsUi.cardMargins(this));
+    }
+
+    private void populateEmojis(LinearLayout body) {
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
+        body.addView(SettingsUi.groupHeader(this, "Layout"));
+        LinearLayout card = SettingsUi.groupCard(this);
+        card.addView(SettingsUi.switchRow(this,
+                "Show emoji switch key",
+                "Displays an emoji button on the bottom row of the keyboard",
+                prefs.isShowEmojiKey(), prefs::setShowEmojiKey));
+        body.addView(card, SettingsUi.cardMargins(this));
+
+        body.addView(SettingsUi.groupHeader(this, "Recent emojis"));
+        LinearLayout recentCard = SettingsUi.contentCard(this);
+        TextView info = new TextView(this);
+        int count = prefs.getRecentEmojis().size();
+        info.setText("Saved recent emojis: " + count + ". Emojis are also always accessible inside the keyboard menu (⊞).");
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        info.setTextColor(t.textSecondary);
+        info.setPadding(0, 0, 0, SettingsUi.dp(this, 10));
+        recentCard.addView(info);
+
+        recentCard.addView(SettingsUi.secondaryButton(this, "Clear recent emojis", v -> {
+            prefs.clearRecentEmojis();
+            info.setText("Saved recent emojis: 0.");
+            Toast.makeText(this, "Recent emojis cleared", Toast.LENGTH_SHORT).show();
+        }));
+        body.addView(recentCard, SettingsUi.cardMargins(this));
     }
 
     private void populatePreferences(LinearLayout body) {
@@ -331,6 +333,11 @@ public class SettingsCategoryActivity extends Activity {
                 "Number row",
                 "Always display number row above letters",
                 prefs.isShowNumberRow(), prefs::setShowNumberRow));
+        keysCard.addView(SettingsUi.fullDivider(this));
+        keysCard.addView(SettingsUi.switchRow(this,
+                "Show emoji switch key",
+                "Displays emoji button on the bottom row",
+                prefs.isShowEmojiKey(), prefs::setShowEmojiKey));
         keysCard.addView(SettingsUi.fullDivider(this));
         keysCard.addView(SettingsUi.switchRow(this,
                 "Show language switch key",
@@ -345,6 +352,7 @@ public class SettingsCategoryActivity extends Activity {
 
         body.addView(SettingsUi.groupHeader(this, "Layout"));
         LinearLayout layoutCard = SettingsUi.contentCard(this);
+
         TextView heightLabel = new TextView(this);
         heightLabel.setText("Keyboard height");
         heightLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -366,6 +374,61 @@ public class SettingsCategoryActivity extends Activity {
             if (b != null) prefs.setKeyHeightDp(Integer.parseInt(b.getTag().toString()));
         });
         layoutCard.addView(heightGroup);
+
+        layoutCard.addView(SettingsUi.fullDivider(this));
+
+        TextView ohLabel = new TextView(this);
+        ohLabel.setText("One-handed mode");
+        ohLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        ohLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        ohLabel.setTextColor(t.textPrimary);
+        ohLabel.setPadding(SettingsUi.dp(this, 4), SettingsUi.dp(this, 12), SettingsUi.dp(this, 4), SettingsUi.dp(this, 4));
+        layoutCard.addView(ohLabel);
+
+        RadioGroup ohGroup = new RadioGroup(this);
+        String[] ohVals = {"OFF", "LEFT", "RIGHT"};
+        String[] ohLabels = {"Off (full width)", "Left-handed", "Right-handed"};
+        String curOh = prefs.getOneHandedMode();
+        for (int i = 0; i < ohVals.length; i++) {
+            RadioButton rb = SettingsUi.radioRow(this, ohLabels[i], ohVals[i]);
+            rb.setChecked(ohVals[i].equals(curOh));
+            ohGroup.addView(rb);
+        }
+        ohGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null) prefs.setOneHandedMode(b.getTag().toString());
+        });
+        layoutCard.addView(ohGroup);
+
+        layoutCard.addView(SettingsUi.fullDivider(this));
+
+        TextView fontLabel = new TextView(this);
+        fontLabel.setText("Key label size");
+        fontLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        fontLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        fontLabel.setTextColor(t.textPrimary);
+        fontLabel.setPadding(SettingsUi.dp(this, 4), SettingsUi.dp(this, 12), SettingsUi.dp(this, 4), SettingsUi.dp(this, 4));
+        layoutCard.addView(fontLabel);
+
+        RadioGroup fontGroup = new RadioGroup(this);
+        int[] fontVals = {17, 19, 22, 24};
+        String[] fontLabels = {"Small (17sp)", "Normal (19sp)", "Large (22sp)", "Extra-large (24sp)"};
+        int curFont = prefs.getFontSizeSp();
+        boolean fontMatched = false;
+        for (int i = 0; i < fontVals.length; i++) {
+            RadioButton rb = SettingsUi.radioRow(this, fontLabels[i], String.valueOf(fontVals[i]));
+            if (curFont == fontVals[i]) {
+                rb.setChecked(true);
+                fontMatched = true;
+            }
+            fontGroup.addView(rb);
+        }
+        if (!fontMatched) ((RadioButton) fontGroup.getChildAt(1)).setChecked(true);
+        fontGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null) prefs.setFontSizeSp(Integer.parseInt(b.getTag().toString()));
+        });
+        layoutCard.addView(fontGroup);
         body.addView(layoutCard, SettingsUi.cardMargins(this));
 
         body.addView(SettingsUi.groupHeader(this, "Key press"));
@@ -409,6 +472,11 @@ public class SettingsCategoryActivity extends Activity {
             if (b != null) prefs.setHapticStrengthMs(Integer.parseInt(b.getTag().toString()));
         });
         pressCard.addView(vibGroup);
+        pressCard.addView(SettingsUi.fullDivider(this));
+        pressCard.addView(SettingsUi.switchRow(this,
+                "Pop-up on keypress",
+                "Shows a floating preview bubble above tapped letter keys (auto-disabled under TalkBack)",
+                prefs.isPopupOnKeypress(), prefs::setPopupOnKeypress));
         pressCard.addView(SettingsUi.fullDivider(this));
         pressCard.addView(SettingsUi.switchRow(this,
                 "Audio cue tones for mic",
@@ -562,8 +630,8 @@ public class SettingsCategoryActivity extends Activity {
                 prefs.isPreferOffline(), prefs::setPreferOffline));
         inputCard.addView(SettingsUi.fullDivider(this));
         inputCard.addView(SettingsUi.switchRow(this,
-                "Auto language switch (active ↔ English)",
-                "Enable only if offline voice packs are installed for both languages",
+                "Auto-detect voice language across enabled keyboards",
+                "Automatically switches spoken language (e.g. Hindi + English) even when typing keyboard is English. Safely falls back if offline packs are missing.",
                 prefs.isAutoLangSwitch(), prefs::setAutoLangSwitch));
         inputCard.addView(SettingsUi.fullDivider(this));
         inputCard.addView(SettingsUi.switchRow(this,
@@ -601,6 +669,45 @@ public class SettingsCategoryActivity extends Activity {
         });
         inputCard.addView(pauseGroup);
         body.addView(inputCard, SettingsUi.cardMargins(this));
+
+        // Group 1b: Voice typing language (decoupled from manual typing keyboard!)
+        body.addView(SettingsUi.groupHeader(this, "Voice typing language"));
+        LinearLayout voiceLangCard = SettingsUi.contentCard(this);
+        TextView vlDesc = new TextView(this);
+        vlDesc.setText("Keep your manual keyboard on English while speaking Hindi or mixed-script languages automatically.");
+        vlDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        vlDesc.setTextColor(t.textSecondary);
+        vlDesc.setPadding(SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 4), SettingsUi.dp(this, 6));
+        voiceLangCard.addView(vlDesc);
+
+        RadioGroup vlGroup = new RadioGroup(this);
+        String savedVl = prefs.getVoiceLanguageMode();
+        RadioButton rbAuto = SettingsUi.radioRow(this,
+                "Auto-detect from enabled keyboards (Recommended)",
+                VoiceLocaleResolver.MODE_AUTO);
+        vlGroup.addView(rbAuto);
+        boolean vlMatched = VoiceLocaleResolver.MODE_AUTO.equalsIgnoreCase(savedVl);
+        rbAuto.setChecked(vlMatched);
+        for (String id : prefs.getEnabledLanguages()) {
+            LanguageProfile lp = LanguageProfile.getById(id);
+            RadioButton rb = SettingsUi.radioRow(this,
+                    "Always use " + lp.getDisplayLabel() + " (" + lp.voiceLocale + ")",
+                    lp.id);
+            if (lp.id.equals(savedVl)) {
+                rb.setChecked(true);
+                vlMatched = true;
+            }
+            vlGroup.addView(rb);
+        }
+        if (!vlMatched) rbAuto.setChecked(true);
+        vlGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null && b.getTag() != null) {
+                prefs.setVoiceLanguageMode(b.getTag().toString());
+            }
+        });
+        voiceLangCard.addView(vlGroup);
+        body.addView(voiceLangCard, SettingsUi.cardMargins(this));
 
         // Group 2: Speech Engine & Diagnostics
         body.addView(SettingsUi.groupHeader(this, "Speech engine"));
@@ -700,7 +807,10 @@ public class SettingsCategoryActivity extends Activity {
         testPad.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         testPad.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         testPad.setPadding(SettingsUi.dp(this, 12), SettingsUi.dp(this, 12), SettingsUi.dp(this, 12), SettingsUi.dp(this, 12));
-        testPad.setBackground(SettingsUi.roundedBox(this, Color.parseColor("#F8FAFB"), Color.parseColor("#9DB4BF"), 10, 1));
+        SettingsUi.Tokens padTok = SettingsUi.tokens(this);
+        testPad.setTextColor(padTok.textPrimary);
+        testPad.setHintTextColor(padTok.textSecondary);
+        testPad.setBackground(SettingsUi.roundedBox(this, padTok.pageBg, padTok.cardBorder, 12, 1));
         card.addView(testPad, SettingsUi.matchWrapMargin(0, SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 10)));
 
         LinearLayout row = new LinearLayout(this);
@@ -752,8 +862,8 @@ public class SettingsCategoryActivity extends Activity {
                 SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
         card.addView(SettingsUi.secondaryButton(this, "Run Script Separation Demo", v -> runSeparationDemo()));
 
-        SettingsUi.Tokens t = SettingsUi.tokens(this);
         demoPreview = new TextView(this);
+        SettingsUi.Tokens t = padTok;
         demoPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         demoPreview.setTextColor(t.textSecondary);
         demoPreview.setPadding(SettingsUi.dp(this, 2), SettingsUi.dp(this, 10), SettingsUi.dp(this, 2), 0);
@@ -948,18 +1058,23 @@ public class SettingsCategoryActivity extends Activity {
                 }
             });
         }
-        LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
-        String voiceLocale = prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH
-                ? "en-IN" : lp.voiceLocale;
+        VoiceLocaleResolver.ResolvedVoiceConfig resolved = VoiceLocaleResolver.resolve(
+                prefs.getActiveLanguage(),
+                prefs.getEnabledLanguages(),
+                prefs.getScriptMode(),
+                prefs.isMultilingualTyping(),
+                prefs.isAutoLangSwitch(),
+                prefs.getVoiceLanguageMode());
         testVoiceController.setPushToTalkMode(pttMode);
         testVoiceController.configure(
-                voiceLocale,
+                resolved.primaryLocale,
                 true,
                 prefs.isPreferOffline(),
                 prefs.isAutoPunctuation(),
-                prefs.isAutoLangSwitch() && prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.MIXED,
+                resolved.allowAutoSwitch,
                 prefs.getSpeechEngineComponent(),
-                prefs.getPauseToleranceMs());
+                prefs.getPauseToleranceMs(),
+                resolved.allowedLocales);
         testVoiceController.start();
     }
 
@@ -1025,10 +1140,17 @@ public class SettingsCategoryActivity extends Activity {
     private void launchVoiceTest() {
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lp.voiceLocale);
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lp.voiceLocale);
-        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now (" + lp.nativeName + ")…");
+        VoiceLocaleResolver.ResolvedVoiceConfig resolved = VoiceLocaleResolver.resolve(
+                prefs.getActiveLanguage(),
+                prefs.getEnabledLanguages(),
+                prefs.getScriptMode(),
+                prefs.isMultilingualTyping(),
+                prefs.isAutoLangSwitch(),
+                prefs.getVoiceLanguageMode());
+        LanguageProfile lp = LanguageProfile.getById(resolved.scriptLanguageId);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, resolved.primaryLocale);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, resolved.primaryLocale);
+        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now (" + lp.englishName + " / Mixed)…");
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
         long silenceMs = prefs.getPauseToleranceMs();
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4000L);
@@ -1187,7 +1309,7 @@ public class SettingsCategoryActivity extends Activity {
         AppUpdater.InstallCheckResult check = AppUpdater.verifyApkBeforeInstall(activity, apkFile);
         if (check.status == AppUpdater.InstallCheckStatus.SIGNATURE_MISMATCH) {
             new AlertDialog.Builder(activity)
-                    .setTitle("Signing Key Mismatch (एक बार reinstall करें)")
+                    .setTitle("Signing Key Mismatch")
                     .setMessage(check.message)
                     .setPositiveButton("Open App Info", (d, w) ->
                             AppUpdater.openAppInfoSettings(activity))

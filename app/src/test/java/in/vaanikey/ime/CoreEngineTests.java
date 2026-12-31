@@ -28,6 +28,9 @@ public final class CoreEngineTests {
         testDiagnosticLogBuffer();
         testHinglishHomophoneAndLogRegression();
         testMultiScriptMixedVoiceSeparation();
+        testAutoDetectVoiceAndScriptRouting();
+        testDefaultAbcLayoutsAndEnglishVariants();
+        testClipboardAndEmojiHelpers();
 
         System.out.println("=================================");
         System.out.println("Tests passed: " + passed + ", failed: " + failed);
@@ -39,7 +42,7 @@ public final class CoreEngineTests {
 
     private static void testLanguageProfiles() {
         List<LanguageProfile> all = LanguageProfile.getAll();
-        assertEquals("Should support 57 languages", 57, all.size());
+        assertTrue("Should support 100+ languages (got " + all.size() + ")", all.size() >= 100);
         for (LanguageProfile lp : all) {
             assertTrue("Non-empty normalRows for " + lp.id, lp.normalRows.length >= 3);
             assertTrue("Non-empty shiftedRows for " + lp.id, lp.shiftedRows.length >= 3);
@@ -621,6 +624,126 @@ public final class CoreEngineTests {
                 false, true, true, false, true, false, new HashMap<>());
         assertEquals("Rescue mode keeps script separation without premature ।",
                 "मुझे Android phone चाहिए", rescuedFrag.text);
+    }
+
+    private static void testAutoDetectVoiceAndScriptRouting() {
+        // 1. User's exact scenario: manual keyboard is English ("en"), Hindi enabled, MIXED + AUTO
+        VoiceLocaleResolver.ResolvedVoiceConfig r1 = VoiceLocaleResolver.resolve(
+                "en",
+                java.util.Arrays.asList("en", "hi"),
+                ScriptSeparatorEngine.ScriptMode.MIXED,
+                true, true, VoiceLocaleResolver.MODE_AUTO);
+        assertEquals("EN keyboard + HI enabled selects hi-IN voice locale", "hi-IN", r1.primaryLocale);
+        assertEquals("EN keyboard + HI enabled selects hi script lang", "hi", r1.scriptLanguageId);
+        assertTrue("EN keyboard + HI enabled enables auto-switch", r1.allowAutoSwitch);
+        assertTrue("Allowed locales includes hi-IN", r1.allowedLocales.contains("hi-IN"));
+        assertTrue("Allowed locales includes en-IN", r1.allowedLocales.contains("en-IN"));
+
+        // 2. EN keyboard + MR + HI enabled still prioritizes Hindi + includes Marathi
+        VoiceLocaleResolver.ResolvedVoiceConfig r2 = VoiceLocaleResolver.resolve(
+                "en",
+                java.util.Arrays.asList("en", "mr", "hi"),
+                ScriptSeparatorEngine.ScriptMode.MIXED,
+                true, true, VoiceLocaleResolver.MODE_AUTO);
+        assertEquals("EN + MR + HI chooses hi-IN primary", "hi-IN", r2.primaryLocale);
+        assertTrue("Allowed includes mr-IN", r2.allowedLocales.contains("mr-IN"));
+        assertTrue("Allowed includes en-IN", r2.allowedLocales.contains("en-IN"));
+
+        // 3. Explicit PURE_ENGLISH respects English only
+        VoiceLocaleResolver.ResolvedVoiceConfig r3 = VoiceLocaleResolver.resolve(
+                "en-us",
+                java.util.Arrays.asList("en-us", "hi"),
+                ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH,
+                true, true, VoiceLocaleResolver.MODE_AUTO);
+        assertEquals("PURE_ENGLISH keeps en-US", "en-US", r3.primaryLocale);
+        assertTrue("PURE_ENGLISH disables auto-switch", !r3.allowAutoSwitch);
+
+        // 4. Explicit voiceLanguageMode lock overrides AUTO
+        VoiceLocaleResolver.ResolvedVoiceConfig r4 = VoiceLocaleResolver.resolve(
+                "en",
+                java.util.Arrays.asList("en", "hi", "gu"),
+                ScriptSeparatorEngine.ScriptMode.MIXED,
+                true, true, "gu");
+        assertEquals("Locked gu voice mode picks gu-IN", "gu-IN", r4.primaryLocale);
+
+        // 5. detectEffectiveLanguageId routes Devanagari spoken text to hi even when active keyboard is en!
+        assertEquals("Devanagari with en keyboard -> hi", "hi",
+                ScriptSeparatorEngine.detectEffectiveLanguageId("मान लो मैंने कीबोर्ड में अंग्रेजी रखा है", "en"));
+        assertEquals("Devanagari with mr keyboard preserves mr", "mr",
+                ScriptSeparatorEngine.detectEffectiveLanguageId("मला मराठी भाषा आवडते", "mr"));
+        assertEquals("Gujarati with en keyboard -> gu", "gu",
+                ScriptSeparatorEngine.detectEffectiveLanguageId("મારે ગુજરાતી કીબોર્ડ જોઈએ છે", "en"));
+        assertEquals("Bengali with en keyboard -> bn", "bn",
+                ScriptSeparatorEngine.detectEffectiveLanguageId("আমি বাংলা লিখছি", "en"));
+        assertEquals("Urdu with en keyboard -> ur", "ur",
+                ScriptSeparatorEngine.detectEffectiveLanguageId("میں اردو لکھ رہا ہوں", "en"));
+        assertEquals("Pure English keeps en", "en",
+                ScriptSeparatorEngine.detectEffectiveLanguageId("Please check my email tomorrow", "en"));
+
+        // 6. VoiceCommandProcessor with activeLanguageId="en" handles Hindi + English mixed utterance cleanly!
+        VoiceCommandProcessor.Result mixedFromEnKb = VoiceCommandProcessor.processUtterance(
+                "मान लो मैंने कीबोर्ड में हाथ से लिखने के लिए अंग्रेजी रखा है लेकिन वॉइस इनपुट में मिक्स स्क्रिप्ट है",
+                "en",
+                ScriptSeparatorEngine.ScriptMode.MIXED,
+                false, true, true, true, true, true, new HashMap<>());
+        assertTrue("EN kb mixed output contains keyboard", mixedFromEnKb.text.contains("keyboard"));
+        assertTrue("EN kb mixed output contains voice input", mixedFromEnKb.text.contains("voice input"));
+        assertTrue("EN kb mixed output ends with purna viram ।", mixedFromEnKb.text.endsWith("।"));
+
+        // 7. findIdByLocale maps BCP-47 detected tags back cleanly
+        assertEquals("hi-IN -> hi", "hi", LanguageProfile.findIdByLocale("hi-IN"));
+        assertEquals("en-US -> en-us", "en-us", LanguageProfile.findIdByLocale("en-US"));
+        assertEquals("mr_IN -> mr", "mr", LanguageProfile.findIdByLocale("mr_IN"));
+        assertEquals("ta-IN -> ta", "ta", LanguageProfile.findIdByLocale("ta-IN"));
+    }
+
+    private static void testDefaultAbcLayoutsAndEnglishVariants() {
+        // All Indic & RTL languages must default to ABC (pure Roman QWERTY)
+        String[] indicCheck = {"hi", "gu", "mr", "bn", "ta", "te", "pa", "kn", "ml", "or", "ur", "ne", "sa"};
+        for (String id : indicCheck) {
+            LanguageProfile lp = LanguageProfile.getById(id);
+            assertEquals("Default layout for " + id + " must be abc", "abc", lp.resolveLayoutId(""));
+            assertEquals("Legacy 'default' resolves to abc for " + id, "abc", lp.resolveLayoutId("default"));
+            assertTrue("ABC layout uses Latin for " + id, lp.usesLatinLayout("abc"));
+            assertEquals("ABC top-left key is q for " + id, "q", lp.getRowsForLayout("abc", false)[0][0]);
+            assertTrue("Native layout still selectable for " + id, !lp.usesLatinLayout("native"));
+            assertEquals("ABC display label", "ABC (Roman)", LanguageProfile.getLayoutDisplayName("abc", lp.scriptName));
+        }
+
+        // English regional variants must NOT be limited to Indian English only
+        String[] enVariants = {"en", "en-us", "en-gb", "en-au", "en-ca", "en-ie", "en-nz", "en-sg", "en-za", "en-ph"};
+        for (String id : enVariants) {
+            assertTrue("English variant present: " + id, LanguageProfile.containsId(id));
+        }
+    }
+
+    private static void testClipboardAndEmojiHelpers() {
+        List<ClipboardHistoryHelper.ClipEntry> clips = java.util.Collections.emptyList();
+        clips = ClipboardHistoryHelper.addClip(clips, "hello\nworld:123 😀", false, 100L);
+        clips = ClipboardHistoryHelper.addClip(clips, "secret-password", true, 101L);
+        assertEquals("Sensitive clip skipped", 1, clips.size());
+        clips = ClipboardHistoryHelper.addClip(clips, "second clip", false, 102L);
+        clips = ClipboardHistoryHelper.togglePin(clips, "hello\nworld:123 😀");
+        assertTrue("Pinned clip sorted first", clips.get(0).pinned);
+        assertEquals("Pinned clip text matches", "hello\nworld:123 😀", clips.get(0).text);
+
+        String serialized = ClipboardHistoryHelper.serialize(clips);
+        List<ClipboardHistoryHelper.ClipEntry> roundTrip = ClipboardHistoryHelper.deserialize(serialized);
+        assertEquals("Round-trip clip count", 2, roundTrip.size());
+        assertEquals("Round-trip preserves newline & emoji", "hello\nworld:123 😀", roundTrip.get(0).text);
+        assertTrue("Round-trip preserves pin", roundTrip.get(0).pinned);
+
+        List<ClipboardHistoryHelper.ClipEntry> afterClear = ClipboardHistoryHelper.clearUnpinned(roundTrip);
+        assertEquals("Clear unpinned keeps pinned", 1, afterClear.size());
+
+        List<String> recents = java.util.Collections.emptyList();
+        recents = EmojiCatalog.recordRecent(recents, "🙏");
+        recents = EmojiCatalog.recordRecent(recents, "😀");
+        recents = EmojiCatalog.recordRecent(recents, "🙏");
+        assertEquals("Recent emoji deduped & moved to front", "🙏", recents.get(0));
+        assertEquals("Recent emoji count", 2, recents.size());
+        assertTrue("Emoji catalog categories non-empty", EmojiCatalog.getCategories().length >= 5);
+        assertTrue("Emoji label non-empty", !EmojiCatalog.getLabel("🙏").isEmpty());
     }
 
     private static void checkCmd(

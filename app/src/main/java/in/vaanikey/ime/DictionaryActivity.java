@@ -1,13 +1,12 @@
 package in.vaanikey.ime;
 
 import android.app.Activity;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
+import android.app.AlertDialog;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.util.TypedValue;
-import android.view.View;
+import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
@@ -16,16 +15,18 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * Lets users add/remove custom word mappings for Mixed Script Mode
- * (for example: "टॉकबैक" -> "TalkBack", "व्हाट्सऐप" -> "WhatsApp").
+ * Gboard-style Material 3 Personal Dictionary screen (full Light / Dark / Material You).
+ * Lets users add, search, edit, and delete custom word mappings for Mixed Script voice typing.
  */
 public class DictionaryActivity extends Activity {
 
     private VaaniPrefs prefs;
     private LinearLayout customListContainer;
+    private String searchQuery = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,42 +36,41 @@ public class DictionaryActivity extends Activity {
     }
 
     private void buildUi() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.parseColor("#F4F7F8"));
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(t.pageBg);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(16), dp(16), dp(24));
+        shell.addView(SettingsUi.buildTopBar(this,
+                "Dictionary",
+                "Personal dictionary"),
+                SettingsUi.matchWrap());
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(t.pageBg);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, SettingsUi.dp(this, 6), 0, SettingsUi.dp(this, 28));
+
+        // Add word card
+        body.addView(SettingsUi.groupHeader(this, "Add word mapping"));
+        LinearLayout addCard = SettingsUi.contentCard(this);
 
         TextView intro = new TextView(this);
-        intro.setText("Add custom words so VaaniKey automatically writes them in the exact script you want during voice typing.");
-        intro.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        intro.setTextColor(Color.parseColor("#334E58"));
-        intro.setPadding(0, 0, 0, dp(12));
-        root.addView(intro);
+        intro.setText("Map a spoken word to the exact script or spelling you want during voice typing.");
+        intro.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        intro.setTextColor(t.textSecondary);
+        intro.setPadding(0, 0, 0, SettingsUi.dp(this, 10));
+        addCard.addView(intro);
 
-        // Add New Word Card
-        LinearLayout addCard = card();
-        TextView addTitle = heading("Add Custom Word Mapping");
-        addCard.addView(addTitle);
+        EditText sourceInput = styledInput(t, "Spoken word (e.g. पायथन or टॉकबैक)");
+        addCard.addView(sourceInput, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
 
-        EditText sourceInput = new EditText(this);
-        sourceInput.setHint("Spoken word (e.g. पायथन or टॉकबैक)");
-        sourceInput.setMinHeight(dp(48));
-        addCard.addView(sourceInput);
+        EditText targetInput = styledInput(t, "Type as (e.g. Python or TalkBack)");
+        addCard.addView(targetInput, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 10)));
 
-        EditText targetInput = new EditText(this);
-        targetInput.setHint("Write as (e.g. Python or TalkBack)");
-        targetInput.setMinHeight(dp(48));
-        addCard.addView(targetInput);
-
-        Button addBtn = new Button(this);
-        addBtn.setText("Save Mapping");
-        addBtn.setAllCaps(false);
-        addBtn.setTextColor(Color.WHITE);
-        addBtn.setMinimumHeight(dp(48));
-        addBtn.setBackground(box(Color.parseColor("#0F5C6E"), Color.parseColor("#093E4A"), 10));
-        addBtn.setOnClickListener(v -> {
+        Button saveBtn = SettingsUi.primaryButton(this, "Save word", v -> {
             String src = sourceInput.getText().toString().trim();
             String tgt = targetInput.getText().toString().trim();
             if (src.isEmpty() || tgt.isEmpty()) {
@@ -83,117 +83,169 @@ public class DictionaryActivity extends Activity {
             refreshCustomList();
             Toast.makeText(this, "Saved: " + src + " → " + tgt, Toast.LENGTH_SHORT).show();
         });
-        LinearLayout.LayoutParams btnLp = matchWrap();
-        btnLp.setMargins(0, dp(8), 0, 0);
-        addCard.addView(addBtn, btnLp);
-        root.addView(addCard, cardLp());
+        addCard.addView(saveBtn, SettingsUi.matchWrap());
+        body.addView(addCard, SettingsUi.cardMargins(this));
 
-        // Custom entries list
-        LinearLayout listCard = card();
-        listCard.addView(heading("Your Custom Words"));
+        // Personal dictionary list with live search
+        body.addView(SettingsUi.groupHeader(this, "Personal dictionary"));
+        LinearLayout listCard = SettingsUi.groupCard(this);
+
+        EditText searchInput = styledInput(t, "Search your words…");
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                searchQuery = s != null ? s.toString().trim().toLowerCase(Locale.ROOT) : "";
+                refreshCustomList();
+            }
+        });
+        listCard.addView(searchInput, SettingsUi.matchWrapMargin(
+                SettingsUi.dp(this, 14), SettingsUi.dp(this, 10),
+                SettingsUi.dp(this, 14), SettingsUi.dp(this, 6)));
+
         customListContainer = new LinearLayout(this);
         customListContainer.setOrientation(LinearLayout.VERTICAL);
-        listCard.addView(customListContainer);
-        root.addView(listCard, cardLp());
+        listCard.addView(customListContainer, SettingsUi.matchWrap());
+        body.addView(listCard, SettingsUi.cardMargins(this));
 
-        // Sample built-in entries
-        LinearLayout builtInCard = card();
-        builtInCard.addView(heading("Sample Built-in Dictionary ("
-                + ScriptSeparatorEngine.getBuiltInDictionarySize() + "+ words)"));
+        // Built-in dictionary sample
+        body.addView(SettingsUi.groupHeader(this,
+                "Built-in dictionary (" + ScriptSeparatorEngine.getTotalBuiltInDictionarySize() + " entries)"));
+        LinearLayout builtInCard = SettingsUi.contentCard(this);
+        TextView note = new TextView(this);
+        note.setText("Covers " + MultiScriptDictionaries.getSupportedScriptCount()
+                + " Indian & Urdu scripts. Sample mappings:");
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        note.setTextColor(t.textSecondary);
+        note.setPadding(0, 0, 0, SettingsUi.dp(this, 8));
+        builtInCard.addView(note);
+
         for (Map.Entry<String, String> e : ScriptSeparatorEngine.getSampleBuiltInEntries().entrySet()) {
             TextView tv = new TextView(this);
             tv.setText(e.getKey() + "  →  " + e.getValue());
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            tv.setTextColor(Color.parseColor("#122026"));
-            tv.setPadding(0, dp(4), 0, dp(4));
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tv.setTextColor(t.textPrimary);
+            tv.setPadding(0, SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 4));
             builtInCard.addView(tv);
         }
-        root.addView(builtInCard, cardLp());
+        body.addView(builtInCard, SettingsUi.cardMargins(this));
 
+        scroll.addView(body);
+        shell.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(shell);
         refreshCustomList();
-        scroll.addView(root);
-        setContentView(scroll);
+    }
+
+    private EditText styledInput(SettingsUi.Tokens t, String hint) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setSingleLine(true);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        et.setTextColor(t.textPrimary);
+        et.setHintTextColor(t.textSecondary);
+        et.setMinHeight(SettingsUi.dp(this, 48));
+        et.setPadding(SettingsUi.dp(this, 14), SettingsUi.dp(this, 10),
+                SettingsUi.dp(this, 14), SettingsUi.dp(this, 10));
+        et.setBackground(SettingsUi.roundedBox(this, t.pageBg, t.cardBorder, 14, 1));
+        return et;
     }
 
     private void refreshCustomList() {
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
         customListContainer.removeAllViews();
         Map<String, String> dict = prefs.getCustomDictionary();
-        if (dict.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("No custom words added yet.");
-            empty.setTextColor(Color.parseColor("#546E7A"));
-            empty.setPadding(0, dp(6), 0, dp(6));
-            customListContainer.addView(empty);
-            return;
-        }
+
+        int shown = 0;
         for (Map.Entry<String, String> e : dict.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (!searchQuery.isEmpty()
+                    && !k.toLowerCase(Locale.ROOT).contains(searchQuery)
+                    && !v.toLowerCase(Locale.ROOT).contains(searchQuery)) {
+                continue;
+            }
+            if (shown > 0) {
+                customListContainer.addView(SettingsUi.fullDivider(this));
+            }
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(0, dp(4), 0, dp(4));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(SettingsUi.dp(this, 56));
+            row.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 6),
+                    SettingsUi.dp(this, 10), SettingsUi.dp(this, 6));
 
-            TextView tv = new TextView(this);
-            tv.setText(e.getKey() + "  →  " + e.getValue());
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            tv.setTextColor(Color.parseColor("#122026"));
-            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(v);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            tvTitle.setTextColor(t.textPrimary);
+            textCol.addView(tvTitle);
 
-            Button del = new Button(this);
-            del.setText("Delete");
-            del.setAllCaps(false);
-            del.setContentDescription("Delete mapping " + e.getKey() + " to " + e.getValue());
-            del.setMinimumHeight(dp(44));
-            del.setOnClickListener(v -> {
-                prefs.removeCustomWord(e.getKey());
+            TextView tvSub = new TextView(this);
+            tvSub.setText("Spoken: " + k);
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            tvSub.setTextColor(t.textSecondary);
+            textCol.addView(tvSub);
+
+            textCol.setOnClickListener(view -> showEditDialog(k, v));
+            row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button del = SettingsUi.secondaryButton(this, "Delete", view -> {
+                prefs.removeCustomWord(k);
                 refreshCustomList();
             });
-            row.addView(del);
-            customListContainer.addView(row);
+            del.setMinHeight(SettingsUi.dp(this, 40));
+            del.setMinimumHeight(SettingsUi.dp(this, 40));
+            del.setPadding(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), 0);
+            row.addView(del, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, SettingsUi.dp(this, 40)));
+
+            customListContainer.addView(row, SettingsUi.matchWrap());
+            shown++;
+        }
+
+        if (shown == 0) {
+            TextView empty = new TextView(this);
+            empty.setText(dict.isEmpty() ? "No custom words added yet." : "No matching words found.");
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            empty.setTextColor(t.textSecondary);
+            empty.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 14),
+                    SettingsUi.dp(this, 18), SettingsUi.dp(this, 14));
+            customListContainer.addView(empty);
         }
     }
 
-    private LinearLayout card() {
-        LinearLayout ll = new LinearLayout(this);
-        ll.setOrientation(LinearLayout.VERTICAL);
-        ll.setPadding(dp(16), dp(14), dp(16), dp(14));
-        ll.setBackground(box(Color.WHITE, Color.parseColor("#D0DCE2"), 12));
-        return ll;
-    }
+    private void showEditDialog(String oldSrc, String oldTarget) {
+        SettingsUi.Tokens t = SettingsUi.tokens(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(SettingsUi.dp(this, 20), SettingsUi.dp(this, 10),
+                SettingsUi.dp(this, 20), SettingsUi.dp(this, 4));
 
-    private TextView heading(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextColor(Color.parseColor("#0F5C6E"));
-        tv.setPadding(0, 0, 0, dp(8));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            tv.setAccessibilityHeading(true);
-        }
-        return tv;
-    }
+        EditText srcEt = styledInput(t, "Spoken word");
+        srcEt.setText(oldSrc);
+        box.addView(srcEt, SettingsUi.matchWrapMargin(0, 0, 0, SettingsUi.dp(this, 8)));
 
-    private GradientDrawable box(int fill, int stroke, int radiusDp) {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(fill);
-        gd.setCornerRadius(dp(radiusDp));
-        gd.setStroke(dp(1), stroke);
-        return gd;
-    }
+        EditText tgtEt = styledInput(t, "Type as");
+        tgtEt.setText(oldTarget);
+        box.addView(tgtEt, SettingsUi.matchWrap());
 
-    private LinearLayout.LayoutParams matchWrap() {
-        return new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-    }
-
-    private LinearLayout.LayoutParams cardLp() {
-        LinearLayout.LayoutParams lp = matchWrap();
-        lp.setMargins(0, 0, 0, dp(14));
-        return lp;
-    }
-
-    private int dp(int value) {
-        return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+        new AlertDialog.Builder(this)
+                .setTitle("Edit word mapping")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    String newSrc = srcEt.getText().toString().trim();
+                    String newTgt = tgtEt.getText().toString().trim();
+                    if (newSrc.isEmpty() || newTgt.isEmpty()) return;
+                    if (!newSrc.equals(oldSrc)) {
+                        prefs.removeCustomWord(oldSrc);
+                    }
+                    prefs.putCustomWord(newSrc, newTgt);
+                    refreshCustomList();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 }

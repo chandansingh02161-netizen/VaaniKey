@@ -1,5 +1,8 @@
 package in.vaanikey.ime;
 
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -7,6 +10,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.inputmethodservice.InputMethodService;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
@@ -23,7 +27,7 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.InputMethodSubtype;
 import android.widget.Button;
-import android.widget.HorizontalScrollView;
+import android.widget.ScrollView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.ProgressBar;
@@ -79,8 +83,16 @@ public class VaaniInputMethodService extends InputMethodService {
     private LinearLayout rootLayout;
     private LinearLayout toolbarRow;
     private LinearLayout quickToolsPanel;
+    private LinearLayout resizePanel;
+    private LinearLayout emojiPanel;
+    private LinearLayout clipboardPanel;
+    private LinearLayout oneHandedShell;
     private LinearLayout keysContainer;
     private LinearLayout voicePanel;
+    private ClipboardManager clipboardManager;
+    private String activeEmojiCategory = "smileys";
+    private String sessionDetectedLangId = null;
+    private VoiceLocaleResolver.ResolvedVoiceConfig lastResolvedVoiceConfig = null;
 
     private static volatile String pendingExternalFormatted = null;
     private static volatile String pendingExternalRaw = null;
@@ -112,10 +124,16 @@ public class VaaniInputMethodService extends InputMethodService {
     private ProgressBar voiceLevelBar;
 
     private PopupWindow altPopup;
+    private PopupWindow keyPreviewPopup;
+    private TextView keyPreviewText;
+    private final Runnable dismissPreviewRunnable = this::dismissKeyPreview;
     private KeyLayer currentLayer = KeyLayer.ALPHA_NORMAL;
     private boolean capsLock = false;
     private boolean voicePanelVisible = false;
     private boolean quickToolsVisible = false;
+    private boolean emojiPanelVisible = false;
+    private boolean clipboardPanelVisible = false;
+    private boolean resizePanelVisible = false;
     private boolean isPasswordField = false;
     private boolean composingActive = false;
     private boolean composingLeadingSpace = false;
@@ -141,6 +159,13 @@ public class VaaniInputMethodService extends InputMethodService {
         VaaniLogger.init(this);
         feedback = new FeedbackHelper(this);
         palette = ThemePalette.forContext(this, prefs.getThemeName());
+        clipboardManager = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboardManager != null) {
+            try {
+                clipboardManager.addPrimaryClipChangedListener(primaryClipListener);
+            } catch (RuntimeException ignored) {
+            }
+        }
         voiceController = new VoiceTypingController(this, new VoiceListenerImpl());
         syncVoiceConfig();
         VaaniLogger.ime("CREATE", "VaaniInputMethodService created");
@@ -160,10 +185,18 @@ public class VaaniInputMethodService extends InputMethodService {
 
         buildToolbar();
         buildQuickToolsPanel();
+        buildResizePanel();
+        buildEmojiPanel();
+        buildClipboardPanel();
 
+        oneHandedShell = new LinearLayout(this);
+        oneHandedShell.setOrientation(LinearLayout.HORIZONTAL);
+        oneHandedShell.setGravity(Gravity.CENTER_VERTICAL);
         keysContainer = new LinearLayout(this);
         keysContainer.setOrientation(LinearLayout.VERTICAL);
-        rootLayout.addView(keysContainer, matchWrap());
+        oneHandedShell.addView(keysContainer, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        rootLayout.addView(oneHandedShell, matchWrap());
 
         buildVoicePanel();
 
@@ -277,6 +310,8 @@ public class VaaniInputMethodService extends InputMethodService {
     public void onWindowHidden() {
         VaaniLogger.ime("WINDOW_HIDE", "listening=" + (voiceController != null && voiceController.isListening())
                 + " ptt=" + pushToTalkActive);
+        dismissKeyPreview();
+        dismissAltPopup();
         if (pushToTalkActive) {
             stopPushToTalk("window-hide");
         }
@@ -290,6 +325,8 @@ public class VaaniInputMethodService extends InputMethodService {
                 + " ptt=" + pushToTalkActive
                 + " composing=" + composingActive);
         dismissAltPopup();
+        dismissKeyPreview();
+        closeAllSubPanels();
         stopBackspaceRepeat();
         if (pushToTalkActive) {
             stopPushToTalk("finish-input");
@@ -327,7 +364,14 @@ public class VaaniInputMethodService extends InputMethodService {
     public void onDestroy() {
         VaaniLogger.ime("DESTROY", "VaaniInputMethodService destroying");
         dismissAltPopup();
+        dismissKeyPreview();
         stopBackspaceRepeat();
+        if (clipboardManager != null) {
+            try {
+                clipboardManager.removePrimaryClipChangedListener(primaryClipListener);
+            } catch (RuntimeException ignored) {
+            }
+        }
         if (voiceController != null) {
             voiceController.destroy();
         }
@@ -339,22 +383,40 @@ public class VaaniInputMethodService extends InputMethodService {
     }
 
     private void syncVoiceConfig() {
-        LanguageProfile profile = LanguageProfile.getById(prefs.getActiveLanguage());
-        String voiceLocale = prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH
-                ? "en-IN"
-                : profile.voiceLocale;
-        boolean allowAutoSwitch = prefs.isAutoLangSwitch()
-                && prefs.isMultilingualTyping()
-                && prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.MIXED;
+        VoiceLocaleResolver.ResolvedVoiceConfig resolved = VoiceLocaleResolver.resolve(
+                prefs.getActiveLanguage(),
+                prefs.getEnabledLanguages(),
+                prefs.getScriptMode(),
+                prefs.isMultilingualTyping(),
+                prefs.isAutoLangSwitch(),
+                prefs.getVoiceLanguageMode());
+        lastResolvedVoiceConfig = resolved;
+        VaaniLogger.voice("SYNC_CFG", "kb=" + prefs.getActiveLanguage()
+                + " mode=" + prefs.getScriptMode().name()
+                + " voiceLocale=" + resolved.primaryLocale
+                + " scriptLang=" + resolved.scriptLanguageId
+                + " autoSwitch=" + resolved.allowAutoSwitch
+                + " allowed=" + resolved.allowedLocales);
         voiceController.configure(
-                voiceLocale,
+                resolved.primaryLocale,
                 prefs.isContinuousVoice(),
                 prefs.isPreferOffline(),
                 prefs.isAutoPunctuation(),
-                allowAutoSwitch,
+                resolved.allowAutoSwitch,
                 prefs.getSpeechEngineComponent(),
-                prefs.getPauseToleranceMs()
+                prefs.getPauseToleranceMs(),
+                resolved.allowedLocales
         );
+    }
+
+    private String resolveEffectiveVoiceLangId(String sampleText) {
+        String base = (sessionDetectedLangId != null && !sessionDetectedLangId.isEmpty())
+                ? sessionDetectedLangId
+                : (lastResolvedVoiceConfig != null ? lastResolvedVoiceConfig.scriptLanguageId : prefs.getActiveLanguage());
+        if (prefs.getScriptMode() == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH) {
+            return "en";
+        }
+        return ScriptSeparatorEngine.detectEffectiveLanguageId(sampleText, base);
     }
 
     private void buildToolbar() {
@@ -418,30 +480,159 @@ public class VaaniInputMethodService extends InputMethodService {
         rootLayout.addView(quickToolsPanel, matchWrap());
     }
 
-    private void toggleQuickTools() {
-        quickToolsVisible = !quickToolsVisible;
-        if (quickToolsVisible && voicePanelVisible) {
-            voicePanelVisible = false;
-            voicePanel.setVisibility(View.GONE);
+    private final ClipboardManager.OnPrimaryClipChangedListener primaryClipListener = this::captureSystemClipIfAllowed;
+
+    private void captureSystemClipIfAllowed() {
+        if (clipboardManager == null || prefs == null || !prefs.isClipboardEnabled() || isPasswordField) {
+            return;
         }
-        rebuildQuickToolsPanel();
-        quickToolsPanel.setVisibility(quickToolsVisible ? View.VISIBLE : View.GONE);
-        keysContainer.setVisibility((quickToolsVisible || voicePanelVisible) ? View.GONE : View.VISIBLE);
-        if (toolbarMenuBtn != null) {
-            toolbarMenuBtn.setText(quickToolsVisible ? "←" : "⊞");
-            toolbarMenuBtn.setContentDescription(quickToolsVisible ? "Back to keyboard" : "Open features menu");
+        try {
+            if (!clipboardManager.hasPrimaryClip()) return;
+            ClipDescription desc = clipboardManager.getPrimaryClipDescription();
+            if (desc != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && desc.getExtras() != null
+                    && desc.getExtras().getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)) {
+                return;
+            }
+            ClipData data = clipboardManager.getPrimaryClip();
+            if (data == null || data.getItemCount() == 0) return;
+            CharSequence cs = data.getItemAt(0).coerceToText(this);
+            if (cs != null && cs.length() > 0) {
+                prefs.addClipboardClip(cs.toString(), false);
+            }
+        } catch (RuntimeException ignored) {
         }
-        feedback.vibrateKey(prefs.isHapticEnabled());
     }
 
-    private void closeQuickToolsIfOpen() {
-        if (!quickToolsVisible) return;
+    private void buildResizePanel() {
+        resizePanel = new LinearLayout(this);
+        resizePanel.setOrientation(LinearLayout.HORIZONTAL);
+        resizePanel.setGravity(Gravity.CENTER_VERTICAL);
+        resizePanel.setBackgroundColor(palette.toolbarBg);
+        resizePanel.setPadding(dp(8), dp(6), dp(8), dp(6));
+        resizePanel.setVisibility(View.GONE);
+        rootLayout.addView(resizePanel, matchWrap());
+    }
+
+    private void buildEmojiPanel() {
+        emojiPanel = new LinearLayout(this);
+        emojiPanel.setOrientation(LinearLayout.VERTICAL);
+        emojiPanel.setBackgroundColor(palette.rootBg);
+        emojiPanel.setPadding(dp(4), dp(4), dp(4), dp(6));
+        emojiPanel.setVisibility(View.GONE);
+        rootLayout.addView(emojiPanel, matchWrap());
+    }
+
+    private void buildClipboardPanel() {
+        clipboardPanel = new LinearLayout(this);
+        clipboardPanel.setOrientation(LinearLayout.VERTICAL);
+        clipboardPanel.setBackgroundColor(palette.rootBg);
+        clipboardPanel.setPadding(dp(8), dp(6), dp(8), dp(6));
+        clipboardPanel.setVisibility(View.GONE);
+        rootLayout.addView(clipboardPanel, matchWrap());
+    }
+
+    private void closeAllSubPanels() {
         quickToolsVisible = false;
+        emojiPanelVisible = false;
+        clipboardPanelVisible = false;
+        resizePanelVisible = false;
         if (quickToolsPanel != null) quickToolsPanel.setVisibility(View.GONE);
+        if (emojiPanel != null) emojiPanel.setVisibility(View.GONE);
+        if (clipboardPanel != null) clipboardPanel.setVisibility(View.GONE);
+        if (resizePanel != null) resizePanel.setVisibility(View.GONE);
         if (toolbarMenuBtn != null) {
             toolbarMenuBtn.setText("⊞");
             toolbarMenuBtn.setContentDescription("Open features menu");
         }
+    }
+
+    private void syncPanelVisibility() {
+        boolean anyOverlay = quickToolsVisible || emojiPanelVisible || clipboardPanelVisible || voicePanelVisible;
+        if (quickToolsPanel != null) quickToolsPanel.setVisibility(quickToolsVisible ? View.VISIBLE : View.GONE);
+        if (emojiPanel != null) emojiPanel.setVisibility(emojiPanelVisible ? View.VISIBLE : View.GONE);
+        if (clipboardPanel != null) clipboardPanel.setVisibility(clipboardPanelVisible ? View.VISIBLE : View.GONE);
+        if (resizePanel != null) resizePanel.setVisibility(resizePanelVisible && !anyOverlay ? View.VISIBLE : View.GONE);
+        if (voicePanel != null) voicePanel.setVisibility(voicePanelVisible ? View.VISIBLE : View.GONE);
+        if (oneHandedShell != null) oneHandedShell.setVisibility(anyOverlay ? View.GONE : View.VISIBLE);
+        if (toolbarMenuBtn != null) {
+            boolean subOpen = quickToolsVisible || emojiPanelVisible || clipboardPanelVisible || resizePanelVisible;
+            toolbarMenuBtn.setText(subOpen ? "←" : "⊞");
+            toolbarMenuBtn.setContentDescription(subOpen ? "Back to keyboard" : "Open features menu");
+            toolbarMenuBtn.setBackground(makeKeyBg(
+                    subOpen ? palette.accentBg : palette.chipBg,
+                    palette.keyPressedBg, palette.keyBorder, 22));
+            toolbarMenuBtn.setTextColor(subOpen ? palette.accentText : palette.chipText);
+        }
+    }
+
+    private void toggleQuickTools() {
+        if (quickToolsVisible || emojiPanelVisible || clipboardPanelVisible || resizePanelVisible) {
+            closeAllSubPanels();
+            syncPanelVisibility();
+            feedback.vibrateKey(prefs.isHapticEnabled());
+            return;
+        }
+        voicePanelVisible = false;
+        quickToolsVisible = true;
+        rebuildQuickToolsPanel();
+        syncPanelVisibility();
+        feedback.vibrateKey(prefs.isHapticEnabled());
+    }
+
+    private void closeQuickToolsIfOpen() {
+        if (!quickToolsVisible && !emojiPanelVisible && !clipboardPanelVisible && !resizePanelVisible) return;
+        closeAllSubPanels();
+        syncPanelVisibility();
+    }
+
+    private void openEmojiPanel() {
+        voicePanelVisible = false;
+        quickToolsVisible = false;
+        clipboardPanelVisible = false;
+        resizePanelVisible = false;
+        emojiPanelVisible = true;
+        if ("recent".equals(activeEmojiCategory) && prefs.getRecentEmojis().isEmpty()) {
+            activeEmojiCategory = "smileys";
+        }
+        rebuildEmojiPanel();
+        syncPanelVisibility();
+        feedback.vibrateKey(prefs.isHapticEnabled());
+    }
+
+    private void openClipboardPanel() {
+        captureSystemClipIfAllowed();
+        voicePanelVisible = false;
+        quickToolsVisible = false;
+        emojiPanelVisible = false;
+        resizePanelVisible = false;
+        clipboardPanelVisible = true;
+        rebuildClipboardPanel();
+        syncPanelVisibility();
+        feedback.vibrateKey(prefs.isHapticEnabled());
+    }
+
+    private void openResizePanel() {
+        voicePanelVisible = false;
+        quickToolsVisible = false;
+        emojiPanelVisible = false;
+        clipboardPanelVisible = false;
+        resizePanelVisible = true;
+        rebuildResizePanel();
+        syncPanelVisibility();
+        feedback.vibrateKey(prefs.isHapticEnabled());
+    }
+
+    private void toggleOneHandedModeFromMenu() {
+        String cur = prefs.getOneHandedMode();
+        String next = "OFF".equals(cur) ? "RIGHT" : ("RIGHT".equals(cur) ? "LEFT" : "OFF");
+        prefs.setOneHandedMode(next);
+        closeAllSubPanels();
+        rebuildKeyboardRows();
+        syncPanelVisibility();
+        feedback.vibrateKey(prefs.isHapticEnabled());
+        announceSmart("OFF".equals(next) ? "Full width keyboard"
+                : ("LEFT".equals(next) ? "Left-handed mode" : "Right-handed mode"));
     }
 
     private void rebuildQuickToolsPanel() {
@@ -451,36 +642,330 @@ public class VaaniInputMethodService extends InputMethodService {
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(createVoiceActionBtn("🌐 Languages", "Manage languages and layouts", v -> {
-            closeQuickToolsIfOpen();
-            openActivity(LanguagesActivity.class);
-        }));
-        row1.addView(createVoiceActionBtn("◐ Theme", "Open keyboard theme settings", v -> {
-            closeQuickToolsIfOpen();
-            openSettingsCategory(SettingsCategoryActivity.CAT_THEME);
-        }));
-        row1.addView(createVoiceActionBtn("🎙 Voice", "Open voice typing settings", v -> {
-            closeQuickToolsIfOpen();
-            openSettingsCategory(SettingsCategoryActivity.CAT_VOICE);
-        }));
+        row1.addView(createVoiceActionBtn("☺ Emoji", "Open emoji picker", v -> openEmojiPanel()));
+        row1.addView(createVoiceActionBtn("📋 Clipboard", "Open clipboard history", v -> openClipboardPanel()));
+        String oh = prefs.getOneHandedMode();
+        row1.addView(createVoiceActionBtn(
+                "OFF".equals(oh) ? "◧ One-handed" : "⤢ Full width",
+                "Toggle one-handed keyboard mode",
+                v -> toggleOneHandedModeFromMenu()));
         quickToolsPanel.addView(row1, matchWrapWithMargins(0, 0, 0, dp(6)));
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.addView(createVoiceActionBtn("📋 Logs", "Open diagnostic logs", v -> {
-            closeQuickToolsIfOpen();
+        row2.addView(createVoiceActionBtn("↕ Resize", "Resize keyboard height", v -> openResizePanel()));
+        row2.addView(createVoiceActionBtn("🌐 Languages", "Manage languages and layouts", v -> {
+            closeAllSubPanels();
+            syncPanelVisibility();
+            openActivity(LanguagesActivity.class);
+        }));
+        row2.addView(createVoiceActionBtn("◐ Theme", "Open keyboard theme settings", v -> {
+            closeAllSubPanels();
+            syncPanelVisibility();
+            openSettingsCategory(SettingsCategoryActivity.CAT_THEME);
+        }));
+        quickToolsPanel.addView(row2, matchWrapWithMargins(0, 0, 0, dp(6)));
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        row3.addView(createVoiceActionBtn("🎙 Voice", "Open voice typing settings", v -> {
+            closeAllSubPanels();
+            syncPanelVisibility();
+            openSettingsCategory(SettingsCategoryActivity.CAT_VOICE);
+        }));
+        row3.addView(createVoiceActionBtn("📋 Logs", "Open diagnostic logs", v -> {
+            closeAllSubPanels();
+            syncPanelVisibility();
             openLogViewer();
         }));
-        row2.addView(createVoiceActionBtn("⌨ Switch", "Choose input language", v -> {
-            closeQuickToolsIfOpen();
-            if (keysContainer != null) keysContainer.setVisibility(View.VISIBLE);
-            showLanguagePickerPopup();
-        }));
-        row2.addView(createVoiceActionBtn("⚙ Settings", "Open VaaniKey settings", v -> {
-            closeQuickToolsIfOpen();
+        row3.addView(createVoiceActionBtn("⚙ Settings", "Open VaaniKey settings", v -> {
+            closeAllSubPanels();
+            syncPanelVisibility();
             openCompanionApp();
         }));
-        quickToolsPanel.addView(row2, matchWrap());
+        quickToolsPanel.addView(row3, matchWrap());
+    }
+
+    private void rebuildResizePanel() {
+        if (resizePanel == null) return;
+        resizePanel.removeAllViews();
+        resizePanel.setBackgroundColor(palette.toolbarBg);
+
+        Button shorter = createVoiceActionBtn("−", "Decrease keyboard height", v -> {
+            prefs.setKeyHeightDp(prefs.getKeyHeightDp() - 4);
+            rebuildKeyboardRows();
+            rebuildResizePanel();
+        });
+        Button reset = createVoiceActionBtn("Reset", "Reset keyboard height to normal", v -> {
+            prefs.setKeyHeightDp(52);
+            rebuildKeyboardRows();
+            rebuildResizePanel();
+        });
+        Button taller = createVoiceActionBtn("+", "Increase keyboard height", v -> {
+            prefs.setKeyHeightDp(prefs.getKeyHeightDp() + 4);
+            rebuildKeyboardRows();
+            rebuildResizePanel();
+        });
+        TextView sizeLbl = new TextView(this);
+        sizeLbl.setText(prefs.getKeyHeightDp() + "dp");
+        sizeLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        sizeLbl.setTypeface(Typeface.DEFAULT_BOLD);
+        sizeLbl.setTextColor(palette.keyText);
+        sizeLbl.setGravity(Gravity.CENTER);
+        sizeLbl.setPadding(dp(8), 0, dp(8), 0);
+
+        Button done = createVoiceActionBtn("Done", "Finish resizing keyboard", v -> {
+            resizePanelVisible = false;
+            syncPanelVisibility();
+        });
+        done.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 16));
+        done.setTextColor(palette.accentText);
+
+        resizePanel.addView(shorter);
+        resizePanel.addView(sizeLbl, wrapWrap());
+        resizePanel.addView(taller);
+        resizePanel.addView(reset);
+        resizePanel.addView(done);
+    }
+
+    private void rebuildEmojiPanel() {
+        if (emojiPanel == null) return;
+        emojiPanel.removeAllViews();
+        emojiPanel.setBackgroundColor(palette.rootBg);
+
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setGravity(Gravity.CENTER_VERTICAL);
+        tabs.addView(makeEmojiTab("recent", "↻", "Recent emojis"));
+        for (EmojiCatalog.Category cat : EmojiCatalog.getCategories()) {
+            tabs.addView(makeEmojiTab(cat.id, cat.icon, cat.title));
+        }
+        emojiPanel.addView(tabs, matchWrapWithMargins(0, 0, 0, dp(4)));
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+
+        List<EmojiCatalog.EmojiItem> items = new java.util.ArrayList<>();
+        if ("recent".equals(activeEmojiCategory)) {
+            for (String g : prefs.getRecentEmojis()) {
+                items.add(new EmojiCatalog.EmojiItem(g, EmojiCatalog.getLabel(g)));
+            }
+        } else {
+            for (EmojiCatalog.Category cat : EmojiCatalog.getCategories()) {
+                if (cat.id.equals(activeEmojiCategory)) {
+                    for (EmojiCatalog.EmojiItem it : cat.items) items.add(it);
+                    break;
+                }
+            }
+        }
+
+        if (items.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No recent emojis yet.");
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            empty.setTextColor(palette.secondaryText);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(12), dp(28), dp(12), dp(28));
+            grid.addView(empty, matchWrap());
+        } else {
+            int cols = 7;
+            LinearLayout curRow = null;
+            for (int i = 0; i < items.size(); i++) {
+                if (i % cols == 0) {
+                    curRow = new LinearLayout(this);
+                    curRow.setOrientation(LinearLayout.HORIZONTAL);
+                    grid.addView(curRow, matchWrap());
+                }
+                EmojiCatalog.EmojiItem item = items.get(i);
+                Button eb = new Button(this);
+                eb.setAllCaps(false);
+                eb.setText(item.glyph);
+                eb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+                eb.setPadding(0, 0, 0, 0);
+                eb.setMinimumWidth(0);
+                eb.setMinimumHeight(dp(44));
+                eb.setBackground(makeKeyBg(Color.TRANSPARENT, palette.keyPressedBg, palette.focusBorder, 10));
+                eb.setContentDescription(item.label);
+                eb.setOnClickListener(v -> {
+                    prefs.recordRecentEmoji(item.glyph);
+                    onCharKeyPressed(item.glyph);
+                });
+                curRow.addView(eb, new LinearLayout.LayoutParams(0, dp(44), 1f));
+            }
+            int rem = items.size() % cols;
+            if (rem != 0 && curRow != null) {
+                for (int j = rem; j < cols; j++) {
+                    View spacer = new View(this);
+                    curRow.addView(spacer, new LinearLayout.LayoutParams(0, dp(44), 1f));
+                }
+            }
+        }
+        sv.addView(grid);
+        emojiPanel.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(196)));
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setPadding(0, dp(4), 0, 0);
+        Button abc = createKeyButton("ABC", true, 1.4f, dp(44), 15);
+        abc.setContentDescription("Back to letters keyboard");
+        abc.setOnClickListener(v -> {
+            emojiPanelVisible = false;
+            syncPanelVisibility();
+        });
+        bottom.addView(abc);
+
+        Button space = createKeyButton("Space", false, 3.6f, dp(44), 14);
+        space.setContentDescription("Insert space");
+        space.setOnClickListener(v -> onCharKeyPressed(" "));
+        bottom.addView(space);
+
+        bottom.addView(buildBackspaceButton(1.4f, dp(44), 18));
+        emojiPanel.addView(bottom, matchWrap());
+    }
+
+    private Button makeEmojiTab(String id, String icon, String desc) {
+        boolean sel = id.equals(activeEmojiCategory);
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setText(icon);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        b.setPadding(0, 0, 0, 0);
+        b.setMinimumWidth(0);
+        b.setMinimumHeight(dp(40));
+        b.setBackground(makeKeyBg(
+                sel ? palette.chipSelectedBg : Color.TRANSPARENT,
+                palette.keyPressedBg, palette.focusBorder, 14));
+        b.setTextColor(sel ? palette.chipSelectedText : palette.keyText);
+        b.setContentDescription(desc + (sel ? ", selected" : ""));
+        b.setOnClickListener(v -> {
+            activeEmojiCategory = id;
+            rebuildEmojiPanel();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        lp.setMargins(dp(2), 0, dp(2), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void rebuildClipboardPanel() {
+        if (clipboardPanel == null) return;
+        clipboardPanel.removeAllViews();
+        clipboardPanel.setBackgroundColor(palette.rootBg);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("Clipboard");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(palette.keyText);
+        title.setPadding(dp(4), 0, 0, 0);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button clearBtn = new Button(this);
+        clearBtn.setAllCaps(false);
+        clearBtn.setText("Clear unpinned");
+        clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        clearBtn.setTextColor(palette.specialKeyText);
+        clearBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 12));
+        clearBtn.setMinHeight(dp(36));
+        clearBtn.setPadding(dp(10), 0, dp(10), 0);
+        clearBtn.setOnClickListener(v -> {
+            prefs.setClipboardHistory(ClipboardHistoryHelper.clearUnpinned(prefs.getClipboardHistory()));
+            rebuildClipboardPanel();
+        });
+        header.addView(clearBtn, wrapWrap());
+        clipboardPanel.addView(header, matchWrapWithMargins(0, 0, 0, dp(6)));
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        List<ClipboardHistoryHelper.ClipEntry> entries = prefs.getClipboardHistory();
+        if (!prefs.isClipboardEnabled()) {
+            TextView off = new TextView(this);
+            off.setText("Clipboard history is turned off in Settings → Clipboard.");
+            off.setTextColor(palette.secondaryText);
+            off.setPadding(dp(8), dp(24), dp(8), dp(24));
+            off.setGravity(Gravity.CENTER);
+            list.addView(off, matchWrap());
+        } else if (entries.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No copied text yet. Copy text anywhere to save it here.");
+            empty.setTextColor(palette.secondaryText);
+            empty.setPadding(dp(8), dp(24), dp(8), dp(24));
+            empty.setGravity(Gravity.CENTER);
+            list.addView(empty, matchWrap());
+        } else {
+            for (ClipboardHistoryHelper.ClipEntry entry : entries) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(makeRoundedBg(palette.keyBg, entry.pinned ? palette.focusBorder : palette.keyBorder, 10, 1));
+                row.setPadding(dp(10), dp(6), dp(6), dp(6));
+
+                TextView clipTv = new TextView(this);
+                clipTv.setText((entry.pinned ? "📌 " : "") + ClipboardHistoryHelper.previewLabel(entry.text, 80));
+                clipTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                clipTv.setTextColor(palette.keyText);
+                clipTv.setMaxLines(2);
+                clipTv.setEllipsize(TextUtils.TruncateAt.END);
+                clipTv.setContentDescription((entry.pinned ? "Pinned clip: " : "Clip: ") + entry.text + ". Double tap to paste.");
+                clipTv.setOnClickListener(v -> {
+                    commitDirectText(entry.text);
+                    clipboardPanelVisible = false;
+                    syncPanelVisibility();
+                });
+                row.addView(clipTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                Button pinBtn = new Button(this);
+                pinBtn.setAllCaps(false);
+                pinBtn.setText(entry.pinned ? "Unpin" : "Pin");
+                pinBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                pinBtn.setTextColor(palette.specialKeyText);
+                pinBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 8));
+                pinBtn.setMinimumWidth(0);
+                pinBtn.setPadding(dp(8), 0, dp(8), 0);
+                pinBtn.setOnClickListener(v -> {
+                    prefs.setClipboardHistory(ClipboardHistoryHelper.togglePin(prefs.getClipboardHistory(), entry.text));
+                    rebuildClipboardPanel();
+                });
+                LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+                pinLp.setMargins(dp(4), 0, dp(4), 0);
+                row.addView(pinBtn, pinLp);
+
+                Button delBtn = new Button(this);
+                delBtn.setAllCaps(false);
+                delBtn.setText("✕");
+                delBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                delBtn.setTextColor(palette.keyText);
+                delBtn.setBackground(makeKeyBg(palette.chipBg, palette.keyPressedBg, palette.keyBorder, 8));
+                delBtn.setMinimumWidth(dp(36));
+                delBtn.setContentDescription("Delete clip");
+                delBtn.setOnClickListener(v -> {
+                    prefs.setClipboardHistory(ClipboardHistoryHelper.deleteClip(prefs.getClipboardHistory(), entry.text));
+                    rebuildClipboardPanel();
+                });
+                row.addView(delBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+                list.addView(row, matchWrapWithMargins(0, 0, 0, dp(6)));
+            }
+        }
+        sv.addView(list);
+        clipboardPanel.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(190)));
+
+        Button backBtn = createKeyButton("ABC", true, 1f, dp(42), 14);
+        backBtn.setContentDescription("Back to keyboard");
+        backBtn.setOnClickListener(v -> {
+            clipboardPanelVisible = false;
+            syncPanelVisibility();
+        });
+        clipboardPanel.addView(backBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
     }
 
     private void buildVoicePanel() {
@@ -579,17 +1064,16 @@ public class VaaniInputMethodService extends InputMethodService {
         voicePanel.setBackgroundColor(palette.rootBg);
 
         rebuildToolbarAndStrip();
-        if (quickToolsVisible) {
-            rebuildQuickToolsPanel();
-        }
+        if (quickToolsVisible) rebuildQuickToolsPanel();
+        if (emojiPanelVisible) rebuildEmojiPanel();
+        if (clipboardPanelVisible) rebuildClipboardPanel();
+        if (resizePanelVisible) rebuildResizePanel();
         rebuildKeyboardRows();
         updateVoicePanelMeta();
         updateVoicePanelVisualState(voiceController.isListening(),
                 voiceController.isListening() ? "Listening…" : "Tap or hold button below to speak");
 
-        quickToolsPanel.setVisibility(quickToolsVisible ? View.VISIBLE : View.GONE);
-        keysContainer.setVisibility((voicePanelVisible || quickToolsVisible) ? View.GONE : View.VISIBLE);
-        voicePanel.setVisibility(voicePanelVisible ? View.VISIBLE : View.GONE);
+        syncPanelVisibility();
     }
 
     private void updateMicButtonOnly() {
@@ -636,11 +1120,12 @@ public class VaaniInputMethodService extends InputMethodService {
         updateMicButtonOnly();
 
         if (toolbarMenuBtn != null) {
-            toolbarMenuBtn.setText(quickToolsVisible ? "←" : "⊞");
+            boolean subOpen = quickToolsVisible || emojiPanelVisible || clipboardPanelVisible || resizePanelVisible;
+            toolbarMenuBtn.setText(subOpen ? "←" : "⊞");
             toolbarMenuBtn.setBackground(makeKeyBg(
-                    quickToolsVisible ? palette.accentBg : palette.chipBg,
+                    subOpen ? palette.accentBg : palette.chipBg,
                     palette.keyPressedBg, palette.keyBorder, 22));
-            toolbarMenuBtn.setTextColor(quickToolsVisible ? palette.accentText : palette.chipText);
+            toolbarMenuBtn.setTextColor(subOpen ? palette.accentText : palette.chipText);
         }
 
         // Clean script mode label (strictly English/ASCII — never injects Hindi letters into English UI)
@@ -735,8 +1220,53 @@ public class VaaniInputMethodService extends InputMethodService {
             keysContainer.addView(buildControlWrappedRow(new String[0], Math.max(dp(46), (int) (keyHeightPx * 0.9f)), fontSizeSp, profile), matchWrap());
         }
 
-        // Bottom Action Row: 123 | Globe | Space | Punct | Enter/Send
+        // Bottom Action Row: ?123 | , | [Emoji] | [Globe] | Space | . | Enter/Send
         keysContainer.addView(buildBottomActionRow(profile, keyHeightPx), matchWrap());
+        applyOneHandedLayout();
+    }
+
+    private void applyOneHandedLayout() {
+        if (oneHandedShell == null || keysContainer == null) return;
+        oneHandedShell.removeAllViews();
+        String mode = prefs.getOneHandedMode();
+        if ("OFF".equals(mode)) {
+            oneHandedShell.addView(keysContainer, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            return;
+        }
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setGravity(Gravity.CENTER);
+        rail.setPadding(dp(2), dp(8), dp(2), dp(8));
+
+        Button expandBtn = createKeyButton("⤢", true, 0f, dp(52), 18);
+        expandBtn.setContentDescription("Expand to full width keyboard");
+        expandBtn.setOnClickListener(v -> {
+            prefs.setOneHandedMode("OFF");
+            rebuildKeyboardRows();
+            announceSmart("Full width keyboard");
+        });
+        rail.addView(expandBtn, new LinearLayout.LayoutParams(dp(44), dp(52)));
+
+        Button swapBtn = createKeyButton("LEFT".equals(mode) ? "→" : "←", true, 0f, dp(52), 18);
+        swapBtn.setContentDescription("LEFT".equals(mode) ? "Move keyboard to right side" : "Move keyboard to left side");
+        swapBtn.setOnClickListener(v -> {
+            String next = "LEFT".equals(mode) ? "RIGHT" : "LEFT";
+            prefs.setOneHandedMode(next);
+            rebuildKeyboardRows();
+            announceSmart("LEFT".equals(next) ? "Left-handed mode" : "Right-handed mode");
+        });
+        LinearLayout.LayoutParams swapLp = new LinearLayout.LayoutParams(dp(44), dp(52));
+        swapLp.setMargins(0, dp(8), 0, 0);
+        rail.addView(swapBtn, swapLp);
+
+        if ("LEFT".equals(mode)) {
+            oneHandedShell.addView(keysContainer, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.84f));
+            oneHandedShell.addView(rail, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.16f));
+        } else {
+            oneHandedShell.addView(rail, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.16f));
+            oneHandedShell.addView(keysContainer, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.84f));
+        }
     }
 
     private LinearLayout buildCharRow(String[] keys, int heightPx, int fontSizeSp, boolean rtl) {
@@ -764,7 +1294,10 @@ public class VaaniInputMethodService extends InputMethodService {
                 FeedbackHelper.applyActionLabels(btn, "Type " + spoken, null);
             }
 
-            btn.setOnClickListener(v -> onCharKeyPressed(charToCommit));
+            btn.setOnClickListener(v -> {
+                showKeyPreview(v, charToCommit);
+                onCharKeyPressed(charToCommit);
+            });
             attachOptionalLiftToType(btn, () -> onCharKeyPressed(charToCommit));
             row.addView(btn);
         }
@@ -818,7 +1351,10 @@ public class VaaniInputMethodService extends InputMethodService {
                     return true;
                 });
             }
-            btn.setOnClickListener(v -> onCharKeyPressed(key));
+            btn.setOnClickListener(v -> {
+                showKeyPreview(v, key);
+                onCharKeyPressed(key);
+            });
             attachOptionalLiftToType(btn, () -> onCharKeyPressed(key));
             row.addView(btn);
         }
@@ -846,7 +1382,10 @@ public class VaaniInputMethodService extends InputMethodService {
             Button btn = createKeyButton(key, false, 1.0f, heightPx, fontSizeSp);
             String spoken = LanguageProfile.getSpokenName(key, isHindiAnn());
             btn.setContentDescription(spoken);
-            btn.setOnClickListener(v -> onCharKeyPressed(key));
+            btn.setOnClickListener(v -> {
+                showKeyPreview(v, key);
+                onCharKeyPressed(key);
+            });
             attachOptionalLiftToType(btn, () -> onCharKeyPressed(key));
             row.addView(btn);
         }
@@ -921,10 +1460,19 @@ public class VaaniInputMethodService extends InputMethodService {
         });
         row.addView(commaBtn);
 
+        // Optional Emoji Switch Key (exact Gboard Preferences -> Keys behavior)
+        boolean showEmoji = prefs.isShowEmojiKey();
+        if (showEmoji) {
+            Button emojiBtn = createKeyButton("☺", true, 0.85f, heightPx, 18);
+            emojiBtn.setContentDescription("Open emojis");
+            emojiBtn.setOnClickListener(v -> openEmojiPanel());
+            row.addView(emojiBtn);
+        }
+
         // Optional Globe / Language Switch Key (exact Gboard Preferences -> Keys behavior)
         boolean showGlobe = prefs.isShowLanguageSwitchKey() && prefs.getEnabledLanguages().size() > 1;
         if (showGlobe) {
-            Button globeBtn = createKeyButton("🌐", true, 0.95f, heightPx, 17);
+            Button globeBtn = createKeyButton("🌐", true, 0.9f, heightPx, 17);
             globeBtn.setContentDescription("Switch language. Double tap and hold to choose keyboard.");
             FeedbackHelper.applyActionLabels(globeBtn, "Switch to next language", "Choose input language");
             globeBtn.setOnClickListener(v -> cycleNextLanguage());
@@ -935,8 +1483,11 @@ public class VaaniInputMethodService extends InputMethodService {
             row.addView(globeBtn);
         }
 
+        final boolean usesLatinLayout = profile.usesLatinLayout(prefs.getLanguageLayout(profile.id));
+
         // Wide Space Bar showing ONLY the clean active language name (exact Gboard style)
-        Button spaceBtn = createKeyButton(profile.nativeName, false, showGlobe ? 3.55f : 4.5f, heightPx, 14);
+        float spaceWeight = 4.5f - (showEmoji ? 0.85f : 0f) - (showGlobe ? 0.9f : 0f);
+        Button spaceBtn = createKeyButton(profile.nativeName, false, Math.max(2.2f, spaceWeight), heightPx, 14);
         spaceBtn.setContentDescription("Space, " + profile.englishName + ". Double tap and hold to change language.");
         FeedbackHelper.applyActionLabels(spaceBtn, "Insert space", "Change keyboard language");
         spaceBtn.setOnClickListener(v -> {
@@ -949,7 +1500,7 @@ public class VaaniInputMethodService extends InputMethodService {
                 if (before != null && before.length() >= 2 && before.charAt(before.length() - 1) == ' ') {
                     char prev = before.charAt(before.length() - 2);
                     if (Character.isLetterOrDigit(prev)) {
-                        String mark = (profile.isIndic && prefs.isUsePurnaViram()) ? profile.purnaViram : ".";
+                        String mark = (!usesLatinLayout && profile.isIndic && prefs.isUsePurnaViram()) ? profile.purnaViram : ".";
                         ic.deleteSurroundingText(1, 0);
                         ic.commitText(mark + " ", 1);
                         lastSpaceTapMs = 0L;
@@ -966,8 +1517,8 @@ public class VaaniInputMethodService extends InputMethodService {
         });
         row.addView(spaceBtn);
 
-        // Primary Punctuation Key (locale-aware)
-        final String primaryPunct = (profile.isIndic && prefs.isUsePurnaViram()) ? profile.purnaViram : ".";
+        // Primary Punctuation Key (locale-aware: '.' on Roman ABC, '।' on Native Indic)
+        final String primaryPunct = (!usesLatinLayout && profile.isIndic && prefs.isUsePurnaViram()) ? profile.purnaViram : ".";
         Button punctBtn = createKeyButton(primaryPunct, true, 0.9f, heightPx, 20);
         punctBtn.setContentDescription(LanguageProfile.getSpokenName(primaryPunct, isHindiAnn())
                 + ". Double tap and hold for more punctuation.");
@@ -995,7 +1546,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private void showLanguagePickerPopup() {
         dismissAltPopup();
-        if (keysContainer == null) return;
+        if (rootLayout == null) return;
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         container.setPadding(dp(10), dp(10), dp(10), dp(10));
@@ -1484,6 +2035,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private void startVoiceIfAllowed() {
         handler.removeCallbacks(pendingFlushRunnable);
+        sessionDetectedLangId = null;
         dictationBuffer.resetSession();
         composingActive = false;
         composingLeadingSpace = false;
@@ -1536,8 +2088,8 @@ public class VaaniInputMethodService extends InputMethodService {
         }
         clearComposingPreview();
         voicePanelVisible = false;
-        voicePanel.setVisibility(View.GONE);
-        keysContainer.setVisibility(View.VISIBLE);
+        closeAllSubPanels();
+        syncPanelVisibility();
         rebuildToolbarAndStrip();
         announceSmart(isHindiAnn() ? "कीबोर्ड कीज़ चालू" : "Keyboard keys shown");
     }
@@ -1566,8 +2118,16 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private void updateVoicePanelMeta() {
         if (voiceMetaText == null) return;
-        LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
-        voiceMetaText.setText("Language: " + lp.getDisplayLabel()
+        String voiceInfo;
+        if (lastResolvedVoiceConfig != null && lastResolvedVoiceConfig.allowAutoSwitch) {
+            voiceInfo = "Voice: Auto (" + String.join(", ", lastResolvedVoiceConfig.allowedLocales) + ")";
+        } else if (lastResolvedVoiceConfig != null) {
+            voiceInfo = "Voice: " + lastResolvedVoiceConfig.primaryLocale;
+        } else {
+            LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
+            voiceInfo = "Voice: " + lp.voiceLocale;
+        }
+        voiceMetaText.setText(voiceInfo
                 + "  •  " + shortModeLabel(prefs.getScriptMode())
                 + (prefs.isPreferOffline() ? "  •  Offline" : ""));
         voiceMetaText.setTextColor(palette.secondaryText);
@@ -1594,13 +2154,16 @@ public class VaaniInputMethodService extends InputMethodService {
                     ? "वॉइस टाइपिंग चल रही है। रोकने के लिए डबल टैप करें।"
                     : "Listening actively. Double tap to stop voice typing.");
         } else {
-            LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
-            voiceBigMicBtn.setText("🎤  Tap or Hold to Speak (" + lp.nativeName + ")");
+            String voiceBadge = (lastResolvedVoiceConfig != null && lastResolvedVoiceConfig.allowAutoSwitch)
+                    ? "Auto"
+                    : LanguageProfile.getById(lastResolvedVoiceConfig != null
+                    ? lastResolvedVoiceConfig.scriptLanguageId : prefs.getActiveLanguage()).englishName;
+            voiceBigMicBtn.setText("🎤  Tap or Hold to Speak (" + voiceBadge + ")");
             voiceBigMicBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 14));
             voiceBigMicBtn.setTextColor(palette.accentText);
             voiceBigMicBtn.setContentDescription(isHindiAnn()
-                    ? lp.nativeName + " में बोलने के लिए डबल टैप करें, या बोलते समय डबल टैप करके दबाए रखें।"
-                    : "Voice ready in " + lp.englishName + ". Double tap for continuous mode, or double tap and hold while speaking.");
+                    ? voiceBadge + " में बोलने के लिए डबल टैप करें, या बोलते समय डबल टैप करके दबाए रखें।"
+                    : "Voice ready (" + voiceBadge + "). Double tap for continuous mode, or double tap and hold while speaking.");
         }
     }
 
@@ -1638,6 +2201,51 @@ public class VaaniInputMethodService extends InputMethodService {
         altPopup.setOutsideTouchable(true);
         altPopup.setElevation(dp(8));
         altPopup.showAsDropDown(anchor, 0, -anchor.getHeight() - dp(62));
+    }
+
+    private void showKeyPreview(View anchor, String label) {
+        if (prefs == null || !prefs.isPopupOnKeypress() || feedback.isTalkBackActive()
+                || anchor == null || label == null || label.isEmpty() || label.length() > 3) {
+            return;
+        }
+        try {
+            if (keyPreviewPopup == null) {
+                keyPreviewText = new TextView(this);
+                keyPreviewText.setGravity(Gravity.CENTER);
+                keyPreviewText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+                keyPreviewText.setTypeface(Typeface.DEFAULT_BOLD);
+                keyPreviewPopup = new PopupWindow(keyPreviewText, dp(52), dp(54), false);
+                keyPreviewPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                keyPreviewPopup.setTouchable(false);
+                keyPreviewPopup.setFocusable(false);
+                keyPreviewPopup.setElevation(dp(8));
+            }
+            keyPreviewText.setText(label);
+            keyPreviewText.setTextColor(palette.keyText);
+            keyPreviewText.setBackground(makeRoundedBg(palette.keyBg, palette.focusBorder, 12, 1));
+            int xOff = (anchor.getWidth() - dp(52)) / 2;
+            int yOff = -anchor.getHeight() - dp(58);
+            if (keyPreviewPopup.isShowing()) {
+                keyPreviewPopup.update(anchor, xOff, yOff, dp(52), dp(54));
+            } else {
+                keyPreviewPopup.showAsDropDown(anchor, xOff, yOff);
+            }
+            handler.removeCallbacks(dismissPreviewRunnable);
+            handler.postDelayed(dismissPreviewRunnable, 130L);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void dismissKeyPreview() {
+        handler.removeCallbacks(dismissPreviewRunnable);
+        if (keyPreviewPopup != null) {
+            try {
+                if (keyPreviewPopup.isShowing()) {
+                    keyPreviewPopup.dismiss();
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     private void dismissAltPopup() {
@@ -1926,9 +2534,10 @@ public class VaaniInputMethodService extends InputMethodService {
 
         // Check top utterance (punctuation-stripped) for spoken control/edit commands.
         // Never execute destructive commands on an unconfirmed auto-rescued partial fragment or during Hold-to-Talk.
+        String effectiveVoiceLang = resolveEffectiveVoiceLangId(rawText);
         VoiceCommandProcessor.Result rawCheck = VoiceCommandProcessor.processUtterance(
                 rawText,
-                prefs.getActiveLanguage(),
+                effectiveVoiceLang,
                 prefs.getScriptMode(),
                 !isRescue && !holdAll && prefs.isVoiceCommandsEnabled(),
                 false,
@@ -1955,7 +2564,7 @@ public class VaaniInputMethodService extends InputMethodService {
                 voiceController.setFastRestartForHold(true);
                 String preview = ScriptSeparatorEngine.process(
                         mergedRaw,
-                        prefs.getActiveLanguage(),
+                        resolveEffectiveVoiceLangId(mergedRaw),
                         prefs.getScriptMode(),
                         customDict,
                         prefs.isUsePurnaViram());
@@ -1980,7 +2589,7 @@ public class VaaniInputMethodService extends InputMethodService {
                     handler.postDelayed(pendingFlushRunnable, PENDING_FLUSH_TIMEOUT_MS);
                     String separated = ScriptSeparatorEngine.process(
                             mergedRaw,
-                            prefs.getActiveLanguage(),
+                            resolveEffectiveVoiceLangId(mergedRaw),
                             prefs.getScriptMode(),
                             customDict,
                             prefs.isUsePurnaViram(),
@@ -2020,7 +2629,7 @@ public class VaaniInputMethodService extends InputMethodService {
         } else {
             res = VoiceCommandProcessor.processUtterance(
                     textToProcess,
-                    prefs.getActiveLanguage(),
+                    resolveEffectiveVoiceLangId(textToProcess),
                     prefs.getScriptMode(),
                     !isRescue && prefs.isVoiceCommandsEnabled(),
                     prefs.isSmartPunctuation(),
@@ -2152,7 +2761,7 @@ public class VaaniInputMethodService extends InputMethodService {
             String combined = dictationBuffer.previewWithPartial(partialText);
             String separated = ScriptSeparatorEngine.process(
                     combined,
-                    prefs.getActiveLanguage(),
+                    resolveEffectiveVoiceLangId(combined),
                     prefs.getScriptMode(),
                     prefs.getCustomDictionary(),
                     prefs.isUsePurnaViram(),
@@ -2193,11 +2802,17 @@ public class VaaniInputMethodService extends InputMethodService {
 
         @Override
         public void onLanguageDetected(String languageTag) {
-            if (voiceMetaText != null && languageTag != null && !languageTag.isEmpty()) {
-                LanguageProfile lp = LanguageProfile.getById(prefs.getActiveLanguage());
-                voiceMetaText.setText("Detected: " + languageTag
-                        + "  •  " + lp.nativeName
-                        + "  •  " + shortModeLabel(prefs.getScriptMode()));
+            if (languageTag != null && !languageTag.isEmpty()) {
+                String detectedId = LanguageProfile.findIdByLocale(languageTag);
+                if (detectedId != null) {
+                    sessionDetectedLangId = detectedId;
+                }
+                if (voiceMetaText != null) {
+                    LanguageProfile lp = LanguageProfile.getById(
+                            sessionDetectedLangId != null ? sessionDetectedLangId : prefs.getActiveLanguage());
+                    voiceMetaText.setText("Voice detected: " + lp.englishName + " (" + languageTag + ")"
+                            + "  •  " + shortModeLabel(prefs.getScriptMode()));
+                }
             }
         }
 

@@ -273,16 +273,24 @@ public final class VoiceCommandProcessor {
             }
         }
 
-        // 3. Separate languages into their respective scripts
-        processed = ScriptSeparatorEngine.process(
-                processed, activeLanguageId, activeMode, customDictionary, usePurnaViram, capitalizeStart);
+        // 3. Detect actual script/language from the utterance (fixes English typing keyboard + Hindi/Indic voice input)
+        String effectiveLangId = (activeMode == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH)
+                ? "en"
+                : ScriptSeparatorEngine.detectEffectiveLanguageId(processed, activeLanguageId);
 
-        // 4. Smart on-device auto-punctuation, filler cleanup & capitalization
+        // 4. Separate languages into their respective scripts
+        processed = ScriptSeparatorEngine.process(
+                processed, effectiveLangId, activeMode, customDictionary, usePurnaViram, capitalizeStart);
+
+        // 5. Smart on-device auto-punctuation, filler cleanup & capitalization
         if (autoPunctuation || cleanFillers) {
+            String punctLangId = (activeMode == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH)
+                    ? "en"
+                    : ScriptSeparatorEngine.detectEffectiveLanguageId(processed, effectiveLangId);
             boolean addTerminal = autoPunctuation && !DictationSessionBuffer.endsIncomplete(processed);
             processed = AutoPunctuationEngine.apply(
                     processed,
-                    activeLanguageId,
+                    punctLangId,
                     activeMode,
                     usePurnaViram,
                     cleanFillers,

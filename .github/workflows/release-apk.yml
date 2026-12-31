@@ -44,6 +44,9 @@ jobs:
             app/src/main/java/in/vaanikey/ime/DictationSessionBuffer.java \
             app/src/main/java/in/vaanikey/ime/DiagnosticLogBuffer.java \
             app/src/main/java/in/vaanikey/ime/VoiceCommandProcessor.java \
+            app/src/main/java/in/vaanikey/ime/VoiceLocaleResolver.java \
+            app/src/main/java/in/vaanikey/ime/ClipboardHistoryHelper.java \
+            app/src/main/java/in/vaanikey/ime/EmojiCatalog.java \
             app/src/main/java/in/vaanikey/ime/VersionUtils.java \
             app/src/test/java/in/vaanikey/ime/CoreEngineTests.java
           java -cp build-tests in.vaanikey.ime.CoreEngineTests
@@ -69,7 +72,7 @@ jobs:
             --java build-ci/gen \
             --min-sdk-version 24 \
             --target-sdk-version 35 \
-            --version-code 16 \
+            --version-code 17 \
             --version-name "${TAG_NAME#v}" \
             --auto-add-overlay \
             build-ci/compiled_res.zip

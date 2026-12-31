@@ -96,8 +96,8 @@ public final class LanguageProfile {
     }
 
     private static String[] defaultLayoutsFor(boolean isIndic, boolean isRtl) {
-        if (isIndic) return new String[]{"default", "qwerty_mix"};
-        if (isRtl) return new String[]{"default", "qwerty_mix"};
+        if (isIndic) return new String[]{"abc", "native"};
+        if (isRtl) return new String[]{"abc", "native"};
         return new String[]{"qwerty", "qwertz", "azerty"};
     }
 
@@ -110,11 +110,19 @@ public final class LanguageProfile {
 
     public boolean usesLatinLayout(String layoutId) {
         String id = resolveLayoutId(layoutId);
-        return "qwerty".equals(id) || "qwertz".equals(id) || "azerty".equals(id) || "qwerty_mix".equals(id);
+        return "abc".equals(id) || "qwerty".equals(id) || "qwertz".equals(id)
+                || "azerty".equals(id) || "qwerty_mix".equals(id);
     }
 
     public String resolveLayoutId(String requested) {
-        if (requested != null && !requested.isEmpty()) {
+        if (requested != null && !requested.isEmpty() && !"default".equalsIgnoreCase(requested)) {
+            if ("qwerty_mix".equalsIgnoreCase(requested) || "qwerty".equalsIgnoreCase(requested)) {
+                for (String allowed : availableLayouts) {
+                    if ("abc".equalsIgnoreCase(allowed) || "qwerty".equalsIgnoreCase(allowed)) {
+                        return allowed;
+                    }
+                }
+            }
             for (String allowed : availableLayouts) {
                 if (allowed.equalsIgnoreCase(requested)) {
                     return allowed;
@@ -126,7 +134,7 @@ public final class LanguageProfile {
 
     public String[][] getRowsForLayout(String layoutId, boolean shifted) {
         String resolved = resolveLayoutId(layoutId);
-        if ("qwerty".equals(resolved) || "qwerty_mix".equals(resolved)) {
+        if ("abc".equals(resolved) || "qwerty".equals(resolved) || "qwerty_mix".equals(resolved)) {
             return shifted ? QWERTY_UPPER : QWERTY_LOWER;
         }
         if ("qwertz".equals(resolved)) {
@@ -139,10 +147,12 @@ public final class LanguageProfile {
     }
 
     public static String getLayoutDisplayName(String layoutId, String scriptName) {
+        if ("abc".equalsIgnoreCase(layoutId) || "qwerty_mix".equalsIgnoreCase(layoutId)) {
+            return "ABC (Roman)";
+        }
         if ("qwerty".equalsIgnoreCase(layoutId)) return "QWERTY";
         if ("qwertz".equalsIgnoreCase(layoutId)) return "QWERTZ";
         if ("azerty".equalsIgnoreCase(layoutId)) return "AZERTY";
-        if ("qwerty_mix".equalsIgnoreCase(layoutId)) return "ABC → " + scriptName + " / Mix (QWERTY)";
         return scriptName + " (Native)";
     }
 
@@ -268,27 +278,41 @@ public final class LanguageProfile {
         // A. SUGGESTED (INDIA) — Primary languages shown first in Add Keyboard
         // ═══════════════════════════════════════════════════════════════════
         register(new LanguageProfile("hi", "हिन्दी", "Hindi", "हि", "hi-IN", false, true, "।",
-                "Devanagari", Region.SUGGESTED_INDIA, new String[]{"default", "qwerty_mix"}, DEVA_NORMAL, DEVA_SHIFTED));
+                "Devanagari", Region.SUGGESTED_INDIA, new String[]{"abc", "native"}, DEVA_NORMAL, DEVA_SHIFTED));
         register(new LanguageProfile("hi-en", "Hinglish", "Hinglish (Hindi + English)", "HiE", "hi-IN", false, false, ".",
-                "Latin + Devanagari", Region.SUGGESTED_INDIA, new String[]{"qwerty_mix", "qwerty"}, QWERTY_LOWER, QWERTY_UPPER));
+                "Latin + Devanagari", Region.SUGGESTED_INDIA, new String[]{"abc", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
         register(new LanguageProfile("en", "English (India)", "English (India)", "EN", "en-IN", false, false, ".",
                 "Latin", Region.SUGGESTED_INDIA, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
         register(new LanguageProfile("en-us", "English (US)", "English (US)", "EN", "en-US", false, false, ".",
                 "Latin", Region.SUGGESTED_INDIA, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
         register(new LanguageProfile("en-gb", "English (UK)", "English (UK)", "EN", "en-GB", false, false, ".",
                 "Latin", Region.SUGGESTED_INDIA, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
+        register(new LanguageProfile("en-au", "English (Australia)", "English (Australia)", "EN", "en-AU", false, false, ".",
+                "Latin", Region.WORLD, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
+        register(new LanguageProfile("en-ca", "English (Canada)", "English (Canada)", "EN", "en-CA", false, false, ".",
+                "Latin", Region.WORLD, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
+        register(new LanguageProfile("en-ie", "English (Ireland)", "English (Ireland)", "EN", "en-IE", false, false, ".",
+                "Latin", Region.WORLD, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
+        register(new LanguageProfile("en-nz", "English (New Zealand)", "English (New Zealand)", "EN", "en-NZ", false, false, ".",
+                "Latin", Region.WORLD, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
+        register(new LanguageProfile("en-sg", "English (Singapore)", "English (Singapore)", "EN", "en-SG", false, false, ".",
+                "Latin", Region.WORLD, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
+        register(new LanguageProfile("en-za", "English (South Africa)", "English (South Africa)", "EN", "en-ZA", false, false, ".",
+                "Latin", Region.WORLD, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
+        register(new LanguageProfile("en-ph", "English (Philippines)", "English (Philippines)", "EN", "en-PH", false, false, ".",
+                "Latin", Region.WORLD, new String[]{"qwerty", "qwertz", "azerty"}, QWERTY_LOWER, QWERTY_UPPER));
 
         // ═══════════════════════════════════════════════════════════════════
         // B. ALL 22 SCHEDULED LANGUAGES OF INDIA (remaining 21 alongside hi)
         // ═══════════════════════════════════════════════════════════════════
         register(new LanguageProfile("mr", "मराठी", "Marathi", "म", "mr-IN", false, true, "।",
-                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, DEVA_MR_NORMAL, DEVA_MR_SHIFTED));
+                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, DEVA_MR_NORMAL, DEVA_MR_SHIFTED));
         register(new LanguageProfile("bn", "বাংলা", "Bengali", "বা", "bn-IN", false, true, "।",
-                "Bengali", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, BENG_NORMAL, BENG_SHIFTED));
+                "Bengali", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, BENG_NORMAL, BENG_SHIFTED));
         register(new LanguageProfile("as", "অসমীয়া", "Assamese", "অ", "as-IN", false, true, "।",
-                "Assamese", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, AS_NORMAL, BENG_SHIFTED));
+                "Assamese", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, AS_NORMAL, BENG_SHIFTED));
         register(new LanguageProfile("ta", "தமிழ்", "Tamil", "த", "ta-IN", false, true, ".",
-                "Tamil", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Tamil", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"க", "ங", "ச", "ஞ", "ட", "ண", "த", "ந", "ப", "ம"},
                         {"ய", "ர", "ல", "வ", "ழ", "ள", "ற", "ன", "ஜ", "ஷ"},
@@ -300,7 +324,7 @@ public final class LanguageProfile {
                         {"௦", "௧", "௨", "௩", "௪", "௫", "௬", "௭", "௮", "௯"}
                 }));
         register(new LanguageProfile("te", "తెలుగు", "Telugu", "తె", "te-IN", false, true, ".",
-                "Telugu", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Telugu", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"క", "ఖ", "గ", "ఘ", "చ", "ఛ", "జ", "ఝ", "ట", "ఠ"},
                         {"డ", "ఢ", "ణ", "త", "థ", "ద", "ధ", "న", "ప", "ఫ"},
@@ -313,7 +337,7 @@ public final class LanguageProfile {
                         {"౦", "౧", "౨", "౩", "౪", "౫", "౬", "౭", "౮", "౯"}
                 }));
         register(new LanguageProfile("gu", "ગુજરાતી", "Gujarati", "ગુ", "gu-IN", false, true, ".",
-                "Gujarati", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Gujarati", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"ક", "ખ", "ગ", "ઘ", "ચ", "છ", "જ", "ઝ", "ટ", "ઠ"},
                         {"ડ", "ઢ", "ણ", "ત", "થ", "દ", "ધ", "ન", "પ", "ફ"},
@@ -326,7 +350,7 @@ public final class LanguageProfile {
                         {"૦", "૧", "૨", "૩", "૪", "૫", "૬", "૭", "૮", "૯"}
                 }));
         register(new LanguageProfile("pa", "ਪੰਜਾਬੀ", "Punjabi", "ਪੰ", "pa-IN", false, true, "।",
-                "Gurmukhi", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Gurmukhi", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"ਕ", "ਖ", "ਗ", "ਘ", "ਚ", "ਛ", "ਜ", "ਝ", "ਟ", "ਠ"},
                         {"ਡ", "ਢ", "ਣ", "ਤ", "ਥ", "ਦ", "ਧ", "ਨ", "ਪ", "ਫ"},
@@ -339,7 +363,7 @@ public final class LanguageProfile {
                         {"੦", "੧", "੨", "੩", "੪", "੫", "੬", "੭", "੮", "੯"}
                 }));
         register(new LanguageProfile("kn", "ಕನ್ನಡ", "Kannada", "ಕ", "kn-IN", false, true, ".",
-                "Kannada", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Kannada", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"ಕ", "ಖ", "ಗ", "ಘ", "ಚ", "ಛ", "ಜ", "ಝ", "ಟ", "ಠ"},
                         {"ಡ", "ಢ", "ಣ", "ತ", "ಥ", "ದ", "ಧ", "ನ", "ಪ", "ಫ"},
@@ -352,7 +376,7 @@ public final class LanguageProfile {
                         {"೦", "೧", "೨", "೩", "೪", "೫", "೬", "೭", "೮", "೯"}
                 }));
         register(new LanguageProfile("ml", "മലയാളം", "Malayalam", "മ", "ml-IN", false, true, ".",
-                "Malayalam", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Malayalam", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"ക", "ഖ", "ഗ", "ഘ", "ച", "ഛ", "ജ", "ഝ", "ട", "ഠ"},
                         {"ഡ", "ഢ", "ണ", "ത", "ഥ", "ദ", "ധ", "ന", "പ", "ഫ"},
@@ -365,7 +389,7 @@ public final class LanguageProfile {
                         {"൦", "൧", "൨", "൩", "൪", "൫", "൬", "൭", "൮", "൯"}
                 }));
         register(new LanguageProfile("or", "ଓଡ଼ିଆ", "Odia", "ଓ", "or-IN", false, true, "।",
-                "Odia", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Odia", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"କ", "ଖ", "ଗ", "ଘ", "ଚ", "ଛ", "ଜ", "ଝ", "ଟ", "ଠ"},
                         {"ଡ", "ଢ", "ଣ", "ତ", "ଥ", "ଦ", "ଧ", "ନ", "ପ", "ଫ"},
@@ -373,28 +397,28 @@ public final class LanguageProfile {
                         {"ା", "ି", "ୀ", "ୁ", "ୂ", "େ", "ୈ", "ୋ", "ୌ", "୍"}
                 },
                 new String[][]{
-                        {"ଅ", "ଆ", "ଇ", "ঈ", "ଉ", "ଊ", "ଋ", "ଏ", "ଐ", "ଓ"},
+                        {"ଅ", "ଆ", "ଇ", "ଈ", "ଉ", "ଊ", "ଋ", "ଏ", "ଐ", "ଓ"},
                         {"ଔ", "ହ", "ଷ", "ୟ", "ଡ଼", "ଢ଼", "ଂ", "ଁ", "।", "₹"},
                         {"୦", "୧", "୨", "୩", "୪", "୫", "୬", "୭", "୮", "୯"}
                 }));
         register(new LanguageProfile("ur", "اردو", "Urdu", "اُ", "ur-IN", true, false, "۔",
-                "Urdu (RTL)", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, UR_NORMAL, UR_SHIFTED));
+                "Urdu (RTL)", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, UR_NORMAL, UR_SHIFTED));
         register(new LanguageProfile("ne", "नेपाली", "Nepali", "ने", "ne-NP", false, true, "।",
-                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, DEVA_NORMAL, DEVA_SHIFTED));
+                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, DEVA_NORMAL, DEVA_SHIFTED));
         register(new LanguageProfile("sa", "संस्कृतम्", "Sanskrit", "सं", "sa-IN", false, true, "।",
-                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, DEVA_NORMAL, DEVA_SHIFTED));
+                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, DEVA_NORMAL, DEVA_SHIFTED));
         register(new LanguageProfile("mai", "मैथिली", "Maithili", "मै", "hi-IN", false, true, "।",
-                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, DEVA_NORMAL, DEVA_SHIFTED));
+                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, DEVA_NORMAL, DEVA_SHIFTED));
         register(new LanguageProfile("kok", "कोंकणी", "Konkani", "कों", "kok-IN", false, true, "।",
-                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, DEVA_MR_NORMAL, DEVA_MR_SHIFTED));
+                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, DEVA_MR_NORMAL, DEVA_MR_SHIFTED));
         register(new LanguageProfile("brx", "बड़ो", "Bodo", "बड़ो", "hi-IN", false, true, "।",
-                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, DEVA_NORMAL, DEVA_SHIFTED));
+                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, DEVA_NORMAL, DEVA_SHIFTED));
         register(new LanguageProfile("doi", "डोगरी", "Dogri", "डो", "hi-IN", false, true, "।",
-                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, DEVA_NORMAL, DEVA_SHIFTED));
+                "Devanagari", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, DEVA_NORMAL, DEVA_SHIFTED));
         register(new LanguageProfile("ks", "کٲشُر", "Kashmiri", "کٲ", "ks-IN", true, false, "۔",
-                "Perso-Arabic (RTL)", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"}, UR_NORMAL, UR_SHIFTED));
+                "Perso-Arabic (RTL)", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"}, UR_NORMAL, UR_SHIFTED));
         register(new LanguageProfile("sd", "سنڌي", "Sindhi", "سن", "sd-IN", true, false, "۔",
-                "Sindhi Arabic (RTL)", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Sindhi Arabic (RTL)", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"ا", "ب", "ٻ", "پ", "ت", "ٿ", "ٽ", "ث", "ج", "ڄ"},
                         {"چ", "ح", "خ", "د", "ڌ", "ڏ", "ر", "ز", "س", "ش"},
@@ -402,7 +426,7 @@ public final class LanguageProfile {
                         {"گ", "ل", "م", "ن", "ڻ", "و", "ھ", "ء", "ي", "۔"}
                 }, UR_SHIFTED));
         register(new LanguageProfile("sat", "ᱥᱟᱱᱛᱟᱲᱤ", "Santali", "ᱥᱟ", "sat-IN", false, true, "᱾",
-                "Ol Chiki", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Ol Chiki", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
                         {"ᱚ", "ᱛ", "ᱜ", "ᱝ", "ᱞ", "ᱟ", "ᱠ", "ᱡ", "ᱢ", "ᱣ"},
                         {"ᱤ", "ᱥ", "ᱦ", "ᱧ", "ᱨ", "ᱩ", "ᱪ", "ᱫ", "ᱬ", "ᱭ"},
@@ -414,9 +438,9 @@ public final class LanguageProfile {
                         {"!", "?", ",", ".", "-", ":", ";", "(", ")", "\""}
                 }));
         register(new LanguageProfile("mni", "ꯃꯩꯇꯩꯂꯣꯟ", "Manipuri (Meitei)", "ꯃꯩ", "mni-IN", false, true, "꯫",
-                "Meitei Mayek", Region.INDIAN_SCHEDULED, new String[]{"default", "qwerty_mix"},
+                "Meitei Mayek", Region.INDIAN_SCHEDULED, new String[]{"abc", "native"},
                 new String[][]{
-                        {"ꯀ", "ꯁ", "ꯂ", "ꯃ", "ꯄ", "ꯅ", "ଚ", "ꯇ", "ꯈ", "ꯉ"},
+                        {"ꯀ", "ꯁ", "ꯂ", "ꯃ", "ꯄ", "ꯅ", "ꯆ", "ꯇ", "ꯈ", "ꯉ"},
                         {"ꯊ", "ꯋ", "ꯌ", "ꯍ", "ꯎ", "ꯏ", "ꯐ", "ꯑ", "ꯒ", "ꯓ"},
                         {"ꯔ", "ꯕ", "ꯖ", "ꯗ", "ꯘ", "ꯙ", "ꯚ", "ꯥ", "ꯤ", "ꯨ"}
                 },
@@ -431,7 +455,7 @@ public final class LanguageProfile {
         // ═══════════════════════════════════════════════════════════════════
         // South / SE Asia
         register(new LanguageProfile("si", "සිංහල", "Sinhala", "සි", "si-LK", false, true, ".",
-                "Sinhala", Region.WORLD, new String[]{"default", "qwerty_mix"},
+                "Sinhala", Region.WORLD, new String[]{"abc", "native"},
                 new String[][]{
                         {"ක", "ඛ", "ග", "ඝ", "ච", "ඡ", "ජ", "ට", "ඨ", "ඩ"},
                         {"ණ", "ත", "ථ", "ද", "ධ", "න", "ප", "ඵ", "බ", "භ"},
@@ -444,7 +468,7 @@ public final class LanguageProfile {
                         {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"}
                 }));
         register(new LanguageProfile("th", "ไทย", "Thai", "ไท", "th-TH", false, false, ".",
-                "Thai", Region.WORLD, new String[]{"default", "qwerty"},
+                "Thai", Region.WORLD, new String[]{"abc", "native"},
                 new String[][]{
                         {"ๆ", "ไ", "ำ", "พ", "ะ", "ั", "ี", "ร", "น", "ย"},
                         {"ฟ", "ห", "ก", "ด", "เ", "้", "่", "า", "ส", "ว"},
@@ -462,16 +486,16 @@ public final class LanguageProfile {
 
         // Middle East (RTL)
         register(new LanguageProfile("ar", "العربية", "Arabic", "ع", "ar-SA", true, false, ".",
-                "Arabic (RTL)", Region.WORLD, new String[]{"default", "qwerty_mix"}, AR_NORMAL, AR_SHIFTED));
+                "Arabic (RTL)", Region.WORLD, new String[]{"abc", "native"}, AR_NORMAL, AR_SHIFTED));
         register(new LanguageProfile("fa", "فارسی", "Persian", "فا", "fa-IR", true, false, ".",
-                "Persian (RTL)", Region.WORLD, new String[]{"default", "qwerty_mix"},
+                "Persian (RTL)", Region.WORLD, new String[]{"abc", "native"},
                 new String[][]{
                         {"ض", "ص", "ث", "ق", "ف", "غ", "ع", "ه", "خ", "ح"},
                         {"ش", "س", "ی", "ب", "ل", "ا", "ت", "ن", "م", "ک"},
                         {"پ", "ج", "چ", "ژ", "گ", "ر", "ز", "د", "و", "ذ"}
                 }, AR_SHIFTED));
         register(new LanguageProfile("he", "עברית", "Hebrew", "עב", "he-IL", true, false, ".",
-                "Hebrew (RTL)", Region.WORLD, new String[]{"default", "qwerty_mix"},
+                "Hebrew (RTL)", Region.WORLD, new String[]{"abc", "native"},
                 new String[][]{
                         {"ק", "ר", "א", "ט", "ו", "ן", "ם", "פ"},
                         {"ש", "ד", "ג", "כ", "ע", "י", "ח", "ל", "ך", "ף"},
@@ -483,7 +507,7 @@ public final class LanguageProfile {
                         {"!", "?", ":", ";", "\"", "'", ",", ".", "%"}
                 }));
         register(new LanguageProfile("ps", "پښتو", "Pashto", "پښ", "ps-AF", true, false, "۔",
-                "Pashto (RTL)", Region.WORLD, new String[]{"default", "qwerty_mix"}, UR_NORMAL, UR_SHIFTED));
+                "Pashto (RTL)", Region.WORLD, new String[]{"abc", "native"}, UR_NORMAL, UR_SHIFTED));
 
         // Europe & Africa (Latin — QWERTY / QWERTZ / AZERTY selectable!)
         registerLatin("es", "Español", "Spanish", "ES", "es-ES", "qwerty");
@@ -506,7 +530,7 @@ public final class LanguageProfile {
 
         // Cyrillic & Greek
         register(new LanguageProfile("ru", "Русский", "Russian", "RU", "ru-RU", false, false, ".",
-                "Cyrillic", Region.WORLD, new String[]{"default", "qwerty"},
+                "Cyrillic", Region.WORLD, new String[]{"abc", "native"},
                 new String[][]{
                         {"й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "х"},
                         {"ф", "ы", "в", "а", "п", "р", "о", "л", "д", "ж", "э"},
@@ -518,7 +542,7 @@ public final class LanguageProfile {
                         {"Я", "Ч", "С", "М", "И", "Т", "Ь", "Б", "Ю"}
                 }));
         register(new LanguageProfile("uk", "Українська", "Ukrainian", "UK", "uk-UA", false, false, ".",
-                "Cyrillic", Region.WORLD, new String[]{"default", "qwerty"},
+                "Cyrillic", Region.WORLD, new String[]{"abc", "native"},
                 new String[][]{
                         {"й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "х"},
                         {"ф", "і", "в", "а", "п", "р", "о", "л", "д", "ж", "є"},
@@ -530,7 +554,7 @@ public final class LanguageProfile {
                         {"Я", "Ч", "С", "М", "И", "Т", "Ь", "Б", "Ю"}
                 }));
         register(new LanguageProfile("bg", "Български", "Bulgarian", "BG", "bg-BG", false, false, ".",
-                "Cyrillic", Region.WORLD, new String[]{"default", "qwerty"},
+                "Cyrillic", Region.WORLD, new String[]{"abc", "native"},
                 new String[][]{
                         {"я", "в", "е", "р", "т", "ъ", "у", "и", "о", "п"},
                         {"а", "с", "д", "ф", "г", "х", "й", "к", "л", "ш"},
@@ -542,7 +566,7 @@ public final class LanguageProfile {
                         {"З", "Ь", "Ц", "Ж", "Б", "Н", "М", "Ч"}
                 }));
         register(new LanguageProfile("el", "Ελληνικά", "Greek", "EL", "el-GR", false, false, ".",
-                "Greek", Region.WORLD, new String[]{"default", "qwerty"},
+                "Greek", Region.WORLD, new String[]{"abc", "native"},
                 new String[][]{
                         {"ς", "ε", "ρ", "τ", "υ", "θ", "ι", "ο", "π"},
                         {"α", "σ", "δ", "φ", "γ", "η", "ξ", "κ", "λ"},
@@ -552,6 +576,104 @@ public final class LanguageProfile {
                         {"Ε", "Ρ", "Τ", "Υ", "Θ", "Ι", "Ο", "Π"},
                         {"Α", "Σ", "Δ", "Φ", "Γ", "Η", "Ξ", "Κ", "Λ"},
                         {"Ζ", "Χ", "Ψ", "Ω", "Β", "Ν", "Μ"}
+                }));
+
+        // Additional verified world languages & regional variants (Latin / Cyrillic / RTL)
+        registerLatin("es-mx", "Español (México)", "Spanish (Mexico)", "ES", "es-MX", "qwerty");
+        registerLatin("es-us", "Español (EE. UU.)", "Spanish (US)", "ES", "es-US", "qwerty");
+        registerLatin("pt-pt", "Português (Portugal)", "Portuguese (Portugal)", "PT", "pt-PT", "qwerty");
+        registerLatin("fr-ca", "Français (Canada)", "French (Canada)", "FR", "fr-CA", "qwerty");
+        registerLatin("de-at", "Deutsch (Österreich)", "German (Austria)", "DE", "de-AT", "qwertz");
+        registerLatin("de-ch", "Deutsch (Schweiz)", "German (Switzerland)", "DE", "de-CH", "qwertz");
+        registerLatin("af", "Afrikaans", "Afrikaans", "AF", "af-ZA", "qwerty");
+        registerLatin("sq", "Shqip", "Albanian", "SQ", "sq-AL", "qwerty");
+        registerLatin("az", "Azərbaycan", "Azerbaijani", "AZ", "az-AZ", "qwerty");
+        registerLatin("eu", "Euskara", "Basque", "EU", "eu-ES", "qwerty");
+        registerLatin("bs", "Bosanski", "Bosnian", "BS", "bs-BA", "qwertz");
+        registerLatin("hr", "Hrvatski", "Croatian", "HR", "hr-HR", "qwertz");
+        registerLatin("et", "Eesti", "Estonian", "ET", "et-EE", "qwerty");
+        registerLatin("gl", "Galego", "Galician", "GL", "gl-ES", "qwerty");
+        registerLatin("ha", "Hausa", "Hausa", "HA", "ha-NG", "qwerty");
+        registerLatin("is", "Íslenska", "Icelandic", "IS", "is-IS", "qwerty");
+        registerLatin("ig", "Igbo", "Igbo", "IG", "ig-NG", "qwerty");
+        registerLatin("ga", "Gaeilge", "Irish", "GA", "ga-IE", "qwerty");
+        registerLatin("lv", "Latviešu", "Latvian", "LV", "lv-LV", "qwerty");
+        registerLatin("lt", "Lietuvių", "Lithuanian", "LT", "lt-LT", "qwerty");
+        registerLatin("lb", "Lëtzebuergesch", "Luxembourgish", "LB", "lb-LU", "qwertz");
+        registerLatin("mt", "Malti", "Maltese", "MT", "mt-MT", "qwerty");
+        registerLatin("sk", "Slovenčina", "Slovak", "SK", "sk-SK", "qwertz");
+        registerLatin("sl", "Slovenščina", "Slovenian", "SL", "sl-SI", "qwertz");
+        registerLatin("so", "Soomaali", "Somali", "SO", "so-SO", "qwerty");
+        registerLatin("uz", "Oʻzbek", "Uzbek", "UZ", "uz-UZ", "qwerty");
+        registerLatin("cy", "Cymraeg", "Welsh", "CY", "cy-GB", "qwerty");
+        registerLatin("xh", "isiXhosa", "Xhosa", "XH", "xh-ZA", "qwerty");
+        registerLatin("yo", "Yorùbá", "Yoruba", "YO", "yo-NG", "qwerty");
+        registerLatin("zu", "isiZulu", "Zulu", "ZU", "zu-ZA", "qwerty");
+        registerLatin("ku", "Kurdî", "Kurdish (Latin)", "KU", "ku-TR", "qwerty");
+        registerLatin("sr-latn", "Srpski (latinica)", "Serbian (Latin)", "SR", "sr-RS", "qwertz");
+        register(new LanguageProfile("ar-eg", "العربية (مصر)", "Arabic (Egypt)", "ع", "ar-EG", true, false, ".",
+                "Arabic (RTL)", Region.WORLD, new String[]{"abc", "native"}, AR_NORMAL, AR_SHIFTED));
+        register(new LanguageProfile("ar-ae", "العربية (الإمارات)", "Arabic (UAE)", "ع", "ar-AE", true, false, ".",
+                "Arabic (RTL)", Region.WORLD, new String[]{"abc", "native"}, AR_NORMAL, AR_SHIFTED));
+        register(new LanguageProfile("sr", "Српски", "Serbian (Cyrillic)", "SR", "sr-RS", false, false, ".",
+                "Cyrillic", Region.WORLD, new String[]{"abc", "native"},
+                new String[][]{
+                        {"љ", "њ", "е", "р", "т", "з", "у", "и", "о", "п"},
+                        {"а", "с", "д", "ф", "г", "х", "ј", "к", "л", "ш"},
+                        {"џ", "ц", "в", "б", "н", "м", "ћ", "ђ", "ч"}
+                },
+                new String[][]{
+                        {"Љ", "Њ", "Е", "Р", "Т", "З", "У", "И", "О", "П"},
+                        {"А", "С", "Д", "Ф", "Г", "Х", "Ј", "К", "Л", "Ш"},
+                        {"Џ", "Ц", "В", "Б", "Н", "М", "Ћ", "Ђ", "Ч"}
+                }));
+        register(new LanguageProfile("mk", "Македонски", "Macedonian", "MK", "mk-MK", false, false, ".",
+                "Cyrillic", Region.WORLD, new String[]{"abc", "native"},
+                new String[][]{
+                        {"љ", "њ", "е", "р", "т", "з", "у", "и", "о", "п"},
+                        {"а", "с", "д", "ф", "г", "х", "ј", "к", "л", "ш"},
+                        {"ѕ", "џ", "ц", "в", "б", "н", "м", "ќ", "ѓ", "ч"}
+                },
+                new String[][]{
+                        {"Љ", "Њ", "Е", "Р", "Т", "З", "У", "И", "О", "П"},
+                        {"А", "С", "Д", "Ф", "Г", "Х", "Ј", "К", "Л", "Ш"},
+                        {"Ѕ", "Џ", "Ц", "В", "Б", "Н", "М", "Ќ", "Ѓ", "Ч"}
+                }));
+        register(new LanguageProfile("be", "Беларуская", "Belarusian", "BE", "be-BY", false, false, ".",
+                "Cyrillic", Region.WORLD, new String[]{"abc", "native"},
+                new String[][]{
+                        {"й", "ц", "у", "к", "е", "н", "г", "ш", "ў", "з"},
+                        {"ф", "ы", "в", "а", "п", "р", "о", "л", "д", "ж"},
+                        {"я", "ч", "с", "м", "і", "т", "ь", "б", "ю"}
+                },
+                new String[][]{
+                        {"Й", "Ц", "У", "К", "Е", "Н", "Г", "Ш", "Ў", "З"},
+                        {"Ф", "Ы", "В", "А", "П", "Р", "О", "Л", "Д", "Ж"},
+                        {"Я", "Ч", "С", "М", "І", "Т", "Ь", "Б", "Ю"}
+                }));
+        register(new LanguageProfile("kk", "Қазақ тілі", "Kazakh", "KK", "kk-KZ", false, false, ".",
+                "Cyrillic", Region.WORLD, new String[]{"abc", "native"},
+                new String[][]{
+                        {"й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з"},
+                        {"ф", "ы", "в", "а", "п", "р", "о", "л", "д", "ж"},
+                        {"я", "ч", "с", "м", "и", "т", "ь", "б", "ю", "қ"}
+                },
+                new String[][]{
+                        {"Й", "Ц", "У", "К", "Е", "Н", "Г", "Ш", "Щ", "З"},
+                        {"Ф", "Ы", "В", "А", "П", "Р", "О", "Л", "Д", "Ж"},
+                        {"Я", "Ч", "С", "М", "И", "Т", "Ь", "Б", "Ю", "Қ"}
+                }));
+        register(new LanguageProfile("ky", "Кыргызча", "Kyrgyz", "KY", "ky-KG", false, false, ".",
+                "Cyrillic", Region.WORLD, new String[]{"abc", "native"},
+                new String[][]{
+                        {"й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з"},
+                        {"ф", "ы", "в", "а", "п", "р", "о", "л", "д", "ж"},
+                        {"я", "ч", "с", "м", "и", "т", "ь", "б", "ю", "ң"}
+                },
+                new String[][]{
+                        {"Й", "Ц", "У", "К", "Е", "Н", "Г", "Ш", "Щ", "З"},
+                        {"Ф", "Ы", "В", "А", "П", "Р", "О", "Л", "Д", "Ж"},
+                        {"Я", "Ч", "С", "М", "И", "Т", "Ь", "Б", "Ю", "Ң"}
                 }));
 
         initTalkBackCharNames();
@@ -700,6 +822,26 @@ public final class LanguageProfile {
 
     public static boolean containsId(String id) {
         return id != null && PROFILES.containsKey(id);
+    }
+
+    public static String findIdByLocale(String bcp47Tag) {
+        if (bcp47Tag == null || bcp47Tag.trim().isEmpty()) return null;
+        String clean = bcp47Tag.trim().replace('_', '-').toLowerCase(Locale.ROOT);
+        for (LanguageProfile p : PROFILES.values()) {
+            if (p.voiceLocale != null && p.voiceLocale.toLowerCase(Locale.ROOT).equals(clean)) {
+                return p.id;
+            }
+        }
+        String prefix = clean.contains("-") ? clean.substring(0, clean.indexOf('-')) : clean;
+        if ("en".equals(prefix)) return "en";
+        for (LanguageProfile p : PROFILES.values()) {
+            if (p.voiceLocale != null) {
+                String pLoc = p.voiceLocale.toLowerCase(Locale.ROOT);
+                String pPrefix = pLoc.contains("-") ? pLoc.substring(0, pLoc.indexOf('-')) : pLoc;
+                if (pPrefix.equals(prefix)) return p.id;
+            }
+        }
+        return null;
     }
 
     public static List<LanguageProfile> getAll() {
