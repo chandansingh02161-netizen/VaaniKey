@@ -60,17 +60,23 @@ public final class DictationSessionBuffer {
     private String currentPartial = "";
     private String pendingRawUtterance = "";
     private boolean partialCommitted = false;
+    private boolean lastCommitEndedSentence = true;
 
     public void resetSession() {
         lastCommittedTail = "";
         currentPartial = "";
         pendingRawUtterance = "";
         partialCommitted = false;
+        lastCommitEndedSentence = true;
     }
 
     public void startNextUtterance() {
         currentPartial = "";
         partialCommitted = false;
+    }
+
+    public boolean shouldCapitalizeNextChunk() {
+        return lastCommitEndedSentence || lastCommittedTail.isEmpty();
     }
 
     public void updatePartial(String partial) {
@@ -109,6 +115,17 @@ public final class DictationSessionBuffer {
         String deduped = removeLeadingOverlap(pendingRawUtterance, p);
         if (deduped.isEmpty()) return pendingRawUtterance;
         return pendingRawUtterance + " " + deduped;
+    }
+
+    /**
+     * Returns a live preview stripped of any leading words that duplicate
+     * the tail of the previously committed chunk, without mutating buffer state.
+     */
+    public String previewWithoutOverlap(String processedPreview) {
+        if (processedPreview == null || processedPreview.trim().isEmpty()) {
+            return "";
+        }
+        return removeLeadingOverlap(lastCommittedTail, processedPreview.trim());
     }
 
     /**
@@ -172,8 +189,16 @@ public final class DictationSessionBuffer {
         String deduped = removeLeadingOverlap(lastCommittedTail, newChunk.trim());
         if (!deduped.isEmpty()) {
             updateTail(deduped);
+            lastCommitEndedSentence = endsSentence(deduped);
         }
         return deduped;
+    }
+
+    private static boolean endsSentence(String text) {
+        if (text == null || text.isEmpty()) return true;
+        char last = text.charAt(text.length() - 1);
+        return last == '.' || last == '।' || last == '॥' || last == '?' || last == '!'
+                || last == '۔' || last == '؟' || last == '\n';
     }
 
     private void updateTail(String committedChunk) {

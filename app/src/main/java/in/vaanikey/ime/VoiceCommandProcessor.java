@@ -145,6 +145,30 @@ public final class VoiceCommandProcessor {
             boolean autoPunctuation,
             boolean cleanFillers,
             Map<String, String> customDictionary) {
+        return processUtterance(
+                rawUtterance,
+                activeLanguageId,
+                activeMode,
+                enableVoiceCommands,
+                enableSmartPunctuation,
+                usePurnaViram,
+                autoPunctuation,
+                cleanFillers,
+                true,
+                customDictionary);
+    }
+
+    public static Result processUtterance(
+            String rawUtterance,
+            String activeLanguageId,
+            ScriptSeparatorEngine.ScriptMode activeMode,
+            boolean enableVoiceCommands,
+            boolean enableSmartPunctuation,
+            boolean usePurnaViram,
+            boolean autoPunctuation,
+            boolean cleanFillers,
+            boolean capitalizeStart,
+            Map<String, String> customDictionary) {
 
         if (rawUtterance == null || rawUtterance.trim().isEmpty()) {
             return new Result(Action.NONE, "", null, null, null);
@@ -251,7 +275,7 @@ public final class VoiceCommandProcessor {
 
         // 3. Separate languages into their respective scripts
         processed = ScriptSeparatorEngine.process(
-                processed, activeLanguageId, activeMode, customDictionary, usePurnaViram);
+                processed, activeLanguageId, activeMode, customDictionary, usePurnaViram, capitalizeStart);
 
         // 4. Smart on-device auto-punctuation, filler cleanup & capitalization
         if (autoPunctuation || cleanFillers) {
@@ -262,7 +286,8 @@ public final class VoiceCommandProcessor {
                     activeMode,
                     usePurnaViram,
                     cleanFillers,
-                    addTerminal);
+                    addTerminal,
+                    capitalizeStart);
         }
 
         // Preserve deliberate newline spacing

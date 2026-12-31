@@ -565,6 +565,38 @@ public final class CoreEngineTests {
         assertTrue("Total built-in multi-script dictionary > 1300 entries",
                 ScriptSeparatorEngine.getTotalBuiltInDictionarySize() >= 1300);
         assertEquals("10 scripts supported", 10, MultiScriptDictionaries.getSupportedScriptCount());
+
+        // v1.4.3: Non-mutating live preview overlap dedup & sentence-boundary capitalization
+        DictationSessionBuffer buf = new DictationSessionBuffer();
+        assertTrue("Fresh session capitalizes next chunk", buf.shouldCapitalizeNextChunk());
+        buf.deduplicateAndRecord("मुझे Android phone में");
+        assertTrue("Incomplete chunk does not capitalize next chunk", !buf.shouldCapitalizeNextChunk());
+        assertEquals("Live preview strips overlap", "voice typing",
+                buf.previewWithoutOverlap("Android phone में voice typing"));
+        assertEquals("Buffer tail untouched after preview", "voice typing ठीक करनी है।",
+                buf.deduplicateAndRecord("Android phone में voice typing ठीक करनी है।"));
+        assertTrue("Sentence-ending chunk capitalizes next chunk", buf.shouldCapitalizeNextChunk());
+
+        assertEquals("Mid-sentence English chunk stays lowercase", "a voice keyboard tomorrow.",
+                AutoPunctuationEngine.apply("a voice keyboard tomorrow",
+                        "en", ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH, false, true, true, false));
+        assertEquals("Mid-sentence greeting word skips false comma", "hello to everyone.",
+                AutoPunctuationEngine.apply("hello to everyone",
+                        "en", ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH, false, true, true, false));
+        assertEquals("PURE_ENGLISH continuation stays lowercase", "a voice keyboard",
+                ScriptSeparatorEngine.process("a voice keyboard",
+                        "en", ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH, new HashMap<>(), false, false));
+
+        VoiceCommandProcessor.Result rescuedCmd = VoiceCommandProcessor.processUtterance(
+                "सब मिटाओ", "hi", ScriptSeparatorEngine.ScriptMode.MIXED,
+                false, true, true, false, true, false, new HashMap<>());
+        assertEquals("Rescue mode never triggers CLEAR_ALL", VoiceCommandProcessor.Action.COMMIT_TEXT, rescuedCmd.action);
+
+        VoiceCommandProcessor.Result rescuedFrag = VoiceCommandProcessor.processUtterance(
+                "मुझे एंड्रॉयड फोन चाहिए", "hi", ScriptSeparatorEngine.ScriptMode.MIXED,
+                false, true, true, false, true, false, new HashMap<>());
+        assertEquals("Rescue mode keeps script separation without premature ।",
+                "मुझे Android phone चाहिए", rescuedFrag.text);
     }
 
     private static void checkCmd(

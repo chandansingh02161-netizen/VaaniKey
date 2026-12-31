@@ -171,10 +171,12 @@ public final class VoiceTypingController {
     // Multi-tier fallback & partial rescue state
     private boolean useMinimalIntent = false;
     private boolean useOnDeviceRecognizer = false;
+    private boolean onDeviceMinimalTried = false;
     private int altEngineIndex = -1;
     private List<String> alternateEngines = new ArrayList<>();
     private int consecutiveHardErrors = 0;
     private int sameEngineTransientRetries = 0;
+    private int consecutiveEmptySessions = 0;
     private String lastSessionPartial = "";
     private boolean partialRescuedOrCommitted = false;
 
@@ -348,9 +350,11 @@ public final class VoiceTypingController {
     private void resetFallbackState() {
         this.useMinimalIntent = false;
         this.useOnDeviceRecognizer = false;
+        this.onDeviceMinimalTried = false;
         this.altEngineIndex = -1;
         this.consecutiveHardErrors = 0;
         this.sameEngineTransientRetries = 0;
+        this.consecutiveEmptySessions = 0;
         this.lastSessionPartial = "";
         this.partialRescuedOrCommitted = false;
         this.activeEngineFlat = this.preferredEngineFlat;
@@ -484,6 +488,8 @@ public final class VoiceTypingController {
                 return null;
             }
             final AudioRecord activeRec = rec;
+            final boolean[] recReleased = {false};
+            final Object recLock = new Object();
             audioPumpThread = new Thread(() -> {
                 byte[] buf = new byte[1280]; // 40ms @ 16kHz PCM16 mono
                 long lastRmsPostMs = 0L;
@@ -512,7 +518,11 @@ public final class VoiceTypingController {
                                     if (gen == recognizerGeneration && (userWantsListening || awaitingSegmentedEof)) {
                                         activeStats.recordRms(mapped);
                                         final float norm = Math.max(0f, Math.min(1f, (mapped + 2f) / 12f));
-                                        mainHandler.post(() -> listener.onRmsChanged(norm));
+                                        mainHandler.post(() -> {
+                                            if (gen == recognizerGeneration) {
+                                                listener.onRmsChanged(norm);
+                                            }
+                                        });
                                     }
                                 }
                             }
@@ -527,13 +537,18 @@ public final class VoiceTypingController {
                         VaaniLogger.voice("SEG_PIPE_CLOSED", attemptId + " " + e.getMessage());
                     }
                 } finally {
-                    try {
-                        activeRec.stop();
-                    } catch (RuntimeException ignored) {
-                    }
-                    try {
-                        activeRec.release();
-                    } catch (RuntimeException ignored) {
+                    synchronized (recLock) {
+                        if (!recReleased[0]) {
+                            recReleased[0] = true;
+                            try {
+                                activeRec.stop();
+                            } catch (RuntimeException ignored) {
+                            }
+                            try {
+                                activeRec.release();
+                            } catch (RuntimeException ignored) {
+                            }
+                        }
                     }
                 }
             }, "vaanikey-audio-pipe-" + attemptId);
@@ -595,7 +610,7 @@ public final class VoiceTypingController {
                 + " " + activeStats.summary());
         mainHandler.removeCallbacks(restartRunnable);
         pendingRestartReason = "";
-        if (segmentedSessionActive && wasListening && recognizer != null) {
+        if (segmentedSessionActive && wasListening && recognizer != null && !awaitingSegmentedEof) {
             setState(VoiceState.STOPPING, "user-stop-seg-eof");
             userWantsListening = false;
             awaitingSegmentedEof = true;
@@ -655,37 +670,59 @@ public final class VoiceTypingController {
         VaaniLogger.voice("ENGINES", "alts=" + alternateEngines.size() + " " + alternateEngines.toString());
     }
 
+    private static void safeCancelAndDestroy(SpeechRecognizer target, String reason) {
+        if (target == null) return;
+        try {
+            target.cancel();
+        } catch (RuntimeException e) {
+            VaaniLogger.error("REC_CANCEL_EX", reason + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
+        }
+        try {
+            target.destroy();
+        } catch (RuntimeException e) {
+            VaaniLogger.error("REC_DESTROY_EX", reason + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
+        }
+    }
+
     private void cancelAndDestroy(String reason) {
         recognizerGeneration++;
         stopAudioPump();
         segmentedSessionActive = false;
-        if (recognizer != null) {
-            try {
-                recognizer.cancel();
-            } catch (RuntimeException e) {
-                VaaniLogger.error("REC_CANCEL_EX", reason + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
-            }
-            try {
-                recognizer.destroy();
-            } catch (RuntimeException e) {
-                VaaniLogger.error("REC_DESTROY_EX", reason + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
-            }
-            recognizer = null;
-        }
+        SpeechRecognizer old = recognizer;
+        recognizer = null;
+        safeCancelAndDestroy(old, reason);
         closeReadPipe();
+    }
+
+    /**
+     * Detaches the active recognizer and destroys it on the next main-loop tick.
+     * Avoids re-entrant destroy() inside RecognitionListener callbacks, which can
+     * deadlock or crash OEM speech service bindings.
+     */
+    private void detachAndDestroyAsync(String reason) {
+        recognizerGeneration++;
+        stopAudioPump();
+        segmentedSessionActive = false;
+        final SpeechRecognizer old = recognizer;
+        recognizer = null;
+        closeReadPipe();
+        if (old != null) {
+            mainHandler.post(() -> safeCancelAndDestroy(old, reason));
+        }
     }
 
     private void destroyRecognizerOnly(String reason) {
         recognizerGeneration++;
         stopAudioPump();
         segmentedSessionActive = false;
-        if (recognizer != null) {
+        SpeechRecognizer old = recognizer;
+        recognizer = null;
+        if (old != null) {
             try {
-                recognizer.destroy();
+                old.destroy();
             } catch (RuntimeException e) {
                 VaaniLogger.error("REC_DESTROY_EX", reason + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
             }
-            recognizer = null;
         }
         closeReadPipe();
     }
@@ -729,6 +766,9 @@ public final class VoiceTypingController {
 
         if (useMinimalIntent) {
             // Bare-minimum maximally compatible intent (still keeps long-pause timeout so sentences aren't cut off)
+            if (useOnDeviceRecognizer) {
+                intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            }
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, (long) silenceTimeoutMs);
             return intent;
         }
@@ -787,8 +827,8 @@ public final class VoiceTypingController {
                     allowed);
         }
 
-        // Pass long values per Android RecognizerIntent spec (used by engines that honor them)
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 6000L);
+        // Match Android RecognizerIntent spec: MINIMUM as int, silence lengths as long
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 6000);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, (long) silenceTimeoutMs);
         intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
                 (long) Math.max(2000, silenceTimeoutMs - 500));
@@ -814,7 +854,7 @@ public final class VoiceTypingController {
                     sb.append(" allowed=").append(intent.getStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES));
                 }
             }
-            sb.append(" minMs=").append(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 0L));
+            sb.append(" minMs=").append(intent.getIntExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 0));
             sb.append(" posMs=").append(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 0L));
         }
         sb.append(" cmpMs=").append(intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 0L));
@@ -857,6 +897,11 @@ public final class VoiceTypingController {
                     + " " + summarizeIntent(intent));
             listener.onStateChanged(true, buildListeningLabel());
             recognizer.startListening(intent);
+            // Binder already duplicated readFd into the RecognitionService process;
+            // close our local reader copy so only the service holds the read end.
+            if (audioPipe != null) {
+                closeReadPipe();
+            }
         } catch (RuntimeException e) {
             VaaniLogger.error("START_EX", attemptId
                     + " seg=" + segmentedSessionActive
@@ -865,11 +910,11 @@ public final class VoiceTypingController {
             if (segmentedSessionActive) {
                 segmentedUnsupportedEngines.add(engineCacheKey());
                 cancelAndDestroy("seg-start-ex");
-                scheduleRestart(180, "seg-start-fallback");
+                scheduleRestart(180, "seg-start-fallback", true);
                 return;
             }
             rescuePartialIfAny("start-exception");
-            if (!tryAdvanceFallback("Start exception: " + e.getMessage())) {
+            if (!tryAdvanceFallback("Start exception: " + e.getMessage(), false, false)) {
                 userWantsListening = false;
                 setState(VoiceState.ERROR, "start-exception-exhausted");
                 listener.onError("Could not start inline mic (" + e.getMessage() + "). Tap Popup Mic below.", true);
@@ -886,42 +931,55 @@ public final class VoiceTypingController {
 
     /**
      * Automatically advances through fallback tiers when an OEM / speech engine fails:
-     *   1) Minimal safe intent on same engine
+     *   1) Minimal safe intent on same engine (unless skipSameEngineMinimal is true)
      *   2) Next alternate installed RecognitionService
-     *   3) Android 12+ on-device recognizer
+     *   3) Android 12+ on-device recognizer (rich intent first, then minimal)
      * Returns true if another fallback tier was scheduled, false if exhausted.
      */
-    private boolean tryAdvanceFallback(String reason) {
+    private boolean tryAdvanceFallback(String reason, boolean destroyAsync, boolean skipSameEngineMinimal) {
         if (!userWantsListening) return false;
 
         // Tier 1: retry same engine with bare-minimum intent
-        if (!useMinimalIntent) {
+        if (!useMinimalIntent && !skipSameEngineMinimal && !useOnDeviceRecognizer) {
             useMinimalIntent = true;
             VaaniLogger.voice("FALLBACK", currentAttemptId + " " + reason + " -> " + getActiveTierDescription());
-            cancelAndDestroy("fallback-t1");
-            scheduleRestart(300, "fallback-t1");
+            if (destroyAsync) detachAndDestroyAsync("fallback-t1"); else cancelAndDestroy("fallback-t1");
+            scheduleRestart(300, "fallback-t1", true);
             return true;
         }
 
         // Tier 2: try next alternate installed RecognitionService
-        if (altEngineIndex + 1 < alternateEngines.size()) {
+        if (!useOnDeviceRecognizer && altEngineIndex + 1 < alternateEngines.size()) {
             altEngineIndex++;
             activeEngineFlat = alternateEngines.get(altEngineIndex);
-            useOnDeviceRecognizer = false;
             useMinimalIntent = true;
+            sameEngineTransientRetries = 0;
             VaaniLogger.voice("FALLBACK", currentAttemptId + " " + reason + " -> " + getActiveTierDescription());
-            cancelAndDestroy("fallback-t2");
-            scheduleRestart(350, "fallback-t2");
+            if (destroyAsync) detachAndDestroyAsync("fallback-t2"); else cancelAndDestroy("fallback-t2");
+            scheduleRestart(350, "fallback-t2", true);
             return true;
         }
 
-        // Tier 3: try Android 12+ on-device recognizer
+        // Tier 3: try Android 12+ on-device recognizer with full intent first
         if (!useOnDeviceRecognizer && isOnDeviceAvailable(context)) {
             useOnDeviceRecognizer = true;
-            useMinimalIntent = true;
+            useMinimalIntent = false;
+            onDeviceMinimalTried = false;
+            sameEngineTransientRetries = 0;
             VaaniLogger.voice("FALLBACK", currentAttemptId + " " + reason + " -> " + getActiveTierDescription());
-            cancelAndDestroy("fallback-t3");
-            scheduleRestart(350, "fallback-t3");
+            if (destroyAsync) detachAndDestroyAsync("fallback-t3"); else cancelAndDestroy("fallback-t3");
+            scheduleRestart(350, "fallback-t3", true);
+            return true;
+        }
+
+        // Tier 3b: retry on-device recognizer with minimal intent once if rich extras failed
+        if (useOnDeviceRecognizer && !onDeviceMinimalTried && !skipSameEngineMinimal) {
+            onDeviceMinimalTried = true;
+            useMinimalIntent = true;
+            sameEngineTransientRetries = 0;
+            VaaniLogger.voice("FALLBACK", currentAttemptId + " " + reason + " -> T3b:on-device-minimal");
+            if (destroyAsync) detachAndDestroyAsync("fallback-t3b"); else cancelAndDestroy("fallback-t3b");
+            scheduleRestart(350, "fallback-t3b", true);
             return true;
         }
 
@@ -931,15 +989,19 @@ public final class VoiceTypingController {
     }
 
     private void scheduleRestart(long delayMs, String reason) {
-        if (userWantsListening && (continuousMode || consecutiveHardErrors == 0)) {
+        scheduleRestart(delayMs, reason, false);
+    }
+
+    private void scheduleRestart(long delayMs, String reason, boolean isFallbackRetry) {
+        if (userWantsListening && (isFallbackRetry || continuousMode)) {
             pendingRestartReason = reason;
             setState(VoiceState.RETRYING, reason + " +" + delayMs + "ms");
-            VaaniLogger.voice("RESTART_SCHED", currentAttemptId + " delay=" + delayMs + "ms reason=" + reason);
+            VaaniLogger.voice("RESTART_SCHED", currentAttemptId + " delay=" + delayMs + "ms reason=" + reason + " fb=" + isFallbackRetry);
             mainHandler.removeCallbacks(restartRunnable);
             mainHandler.postDelayed(restartRunnable, delayMs);
         } else {
             VaaniLogger.voice("RESTART_NO", currentAttemptId + " reason=" + reason
-                    + " cont=" + continuousMode + " hard=" + consecutiveHardErrors);
+                    + " cont=" + continuousMode + " fb=" + isFallbackRetry);
             userWantsListening = false;
             setState(VoiceState.IDLE, "no-restart");
             listener.onRmsChanged(0f);
@@ -999,7 +1061,6 @@ public final class VoiceTypingController {
                 VaaniLogger.voice("READY_IGNORED", attemptId + " (stopped)");
                 return;
             }
-            consecutiveHardErrors = 0;
             activeStats.didReady = true;
             setState(VoiceState.READY, "onReadyForSpeech");
             VaaniLogger.voice("READY", attemptId + " +" + activeStats.elapsedMs() + "ms "
@@ -1014,6 +1075,7 @@ public final class VoiceTypingController {
                 VaaniLogger.voice("BEGIN_IGNORED", attemptId + " (stopped)");
                 return;
             }
+            consecutiveEmptySessions = 0;
             activeStats.didBeginSpeech = true;
             setState(VoiceState.SPEAKING, "onBeginningOfSpeech");
             VaaniLogger.voice("SPEECH_BEGIN", attemptId + " +" + activeStats.elapsedMs() + "ms");
@@ -1104,21 +1166,30 @@ public final class VoiceTypingController {
                 VaaniLogger.voice("ERROR_IGNORED", attemptId + " " + errDesc + " (stopped) " + activeStats.summary());
                 return;
             }
-            if (segmentedSessionActive && segmentResultCount == 0
-                    && (error == SpeechRecognizer.ERROR_CLIENT
+            // Fall back to standard mic if segmented streaming is rejected OR silently ignored despite real audio
+            boolean segUnsupportedErr = (error == SpeechRecognizer.ERROR_CLIENT
                     || error == SpeechRecognizer.ERROR_AUDIO
                     || error == SpeechRecognizer.ERROR_SERVER
-                    || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)) {
-                VaaniLogger.voice("SEG_FALLBACK", attemptId + " engine rejected segmented mode: " + errDesc + " -> standard mic");
+                    || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                    || error == 12
+                    || error == 13);
+            boolean segSilentAudioMismatch = (error == SpeechRecognizer.ERROR_NO_MATCH
+                    || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    && activeStats.rmsNonZeroCount >= 6;
+            if (segmentedSessionActive && segmentResultCount == 0
+                    && (segUnsupportedErr || segSilentAudioMismatch)) {
+                VaaniLogger.voice("SEG_FALLBACK", attemptId + " engine rejected/ignored segmented mode: "
+                        + errDesc + " nzRms=" + activeStats.rmsNonZeroCount + " -> standard mic");
                 segmentedUnsupportedEngines.add(engineCacheKey());
                 rescuePartialIfAny("seg-fallback-" + error);
-                cancelAndDestroy("seg-fallback");
-                scheduleRestart(180, "seg-fallback-" + error);
+                detachAndDestroyAsync("seg-fallback");
+                scheduleRestart(180, "seg-fallback-" + error, true);
                 return;
             }
             if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 VaaniLogger.voice("SILENCE_ERR", attemptId + " " + errDesc
                         + " hadPartial=" + hadPartial
+                        + " emptySeq=" + consecutiveEmptySessions
                         + " " + getActiveTierDescription()
                         + " " + activeStats.summary());
             } else {
@@ -1136,24 +1207,35 @@ public final class VoiceTypingController {
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 userWantsListening = false;
                 setState(VoiceState.ERROR, "insufficient-permissions");
-                cancelAndDestroy("perm-error");
+                detachAndDestroyAsync("perm-error");
                 listener.onPermissionMissing();
                 return;
             }
 
-            // Normal silence / pause between sentences — cancel stale session cleanly before restarting
+            // Normal silence / pause between sentences with graduated backoff to avoid rate-limits (error 10)
             if (error == SpeechRecognizer.ERROR_NO_MATCH
                     || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 listener.onSilencePause();
                 if (continuousMode) {
-                    if (recognizer != null) {
+                    consecutiveEmptySessions++;
+                    if (consecutiveEmptySessions >= 8) {
+                        userWantsListening = false;
+                        setState(VoiceState.IDLE, "silence-auto-pause");
+                        detachAndDestroyAsync("silence-auto-pause");
+                        listener.onStateChanged(false, "Paused after silence. Tap mic to continue.");
+                        return;
+                    }
+                    if (consecutiveEmptySessions >= 3 || segmentedSessionActive) {
+                        detachAndDestroyAsync("silence-recreate");
+                    } else if (recognizer != null) {
                         try {
                             recognizer.cancel();
                         } catch (RuntimeException e) {
                             VaaniLogger.error("REC_CANCEL_EX", "silence-reset " + e.getMessage());
                         }
                     }
-                    scheduleRestart(260, "silence-" + error);
+                    long backoffMs = consecutiveEmptySessions <= 2 ? 260L : 650L;
+                    scheduleRestart(backoffMs, "silence-" + error, false);
                 } else {
                     userWantsListening = false;
                     setState(VoiceState.IDLE, "no-speech-single");
@@ -1162,54 +1244,97 @@ public final class VoiceTypingController {
                 return;
             }
 
-            // Network hiccup: retry once online if continuous, then try on-device fallback
+            // Network hiccup: retry once online, then try on-device fallback
             if (error == SpeechRecognizer.ERROR_NETWORK
                     || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT) {
-                if (sameEngineTransientRetries < 1 && continuousMode) {
+                if (sameEngineTransientRetries < 1) {
                     sameEngineTransientRetries++;
                     VaaniLogger.voice("RETRY", attemptId + " network retry #1 on " + getActiveTierDescription());
-                    cancelAndDestroy("network-retry");
-                    scheduleRestart(500, "network-retry");
+                    detachAndDestroyAsync("network-retry");
+                    scheduleRestart(600, "network-retry", true);
                     return;
                 }
                 if (!useOnDeviceRecognizer && isOnDeviceAvailable(context)) {
                     useOnDeviceRecognizer = true;
-                    useMinimalIntent = true;
+                    useMinimalIntent = false;
+                    onDeviceMinimalTried = false;
+                    sameEngineTransientRetries = 0;
                     VaaniLogger.voice("FALLBACK", attemptId + " " + errDesc + " -> " + getActiveTierDescription());
-                    cancelAndDestroy("network-ondev");
-                    scheduleRestart(350, "network-ondev");
+                    detachAndDestroyAsync("network-ondev");
+                    scheduleRestart(400, "network-ondev", true);
                     return;
                 }
                 userWantsListening = false;
                 setState(VoiceState.ERROR, "network-failed");
-                cancelAndDestroy("network-failed");
+                detachAndDestroyAsync("network-failed");
                 listener.onError(errDesc + ". Check internet or tap Popup Mic.", true);
                 return;
             }
 
-            // Transient busy / client / server hiccup mid-long-dictation:
-            // retry the same healthy engine once before downgrading fallback tiers!
-            if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
-                    || error == SpeechRecognizer.ERROR_CLIENT
-                    || error == SpeechRecognizer.ERROR_SERVER)
-                    && sameEngineTransientRetries < 1) {
-                sameEngineTransientRetries++;
-                VaaniLogger.voice("RETRY", attemptId + " transient retry #1 after " + errDesc + " on " + getActiveTierDescription());
-                cancelAndDestroy("transient-retry");
-                scheduleRestart(550, "transient-" + error);
+            // Rate-limit (10): back off longer once instead of spamming restarts
+            if (error == 10) {
+                if (sameEngineTransientRetries < 1) {
+                    sameEngineTransientRetries++;
+                    VaaniLogger.voice("RETRY", attemptId + " rate-limit backoff on " + getActiveTierDescription());
+                    detachAndDestroyAsync("rate-limit-retry");
+                    scheduleRestart(1500, "rate-limit-retry", true);
+                    return;
+                }
+                userWantsListening = false;
+                setState(VoiceState.ERROR, "rate-limit");
+                detachAndDestroyAsync("rate-limit");
+                listener.onError(errDesc + ". Wait a moment or tap Popup Mic.", true);
                 return;
             }
 
-            // Hard engine errors: destroy recognizer and advance fallback tier
+            // Language not supported / missing offline pack (12/13): skip minimal retry & advance engine
+            if (error == 12 || error == 13) {
+                consecutiveHardErrors++;
+                if (tryAdvanceFallback(errDesc, true, true)) {
+                    return;
+                }
+                userWantsListening = false;
+                setState(VoiceState.ERROR, "lang-unsupported");
+                detachAndDestroyAsync("lang-unsupported");
+                String hint = useOnDeviceRecognizer
+                        ? ". Download offline voice pack or turn off Prefer Offline."
+                        : ". Tap Popup Mic below.";
+                listener.onError(errDesc + hint, true);
+                return;
+            }
+
+            // Busy engine (8): wait longer and recreate recognizer cleanly
+            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && sameEngineTransientRetries < 2) {
+                sameEngineTransientRetries++;
+                VaaniLogger.voice("RETRY", attemptId + " busy retry #" + sameEngineTransientRetries + " on " + getActiveTierDescription());
+                detachAndDestroyAsync("busy-retry");
+                scheduleRestart(850, "busy-retry", true);
+                return;
+            }
+
+            // Transient client / server / disconnect (11) hiccup mid-long-dictation:
+            // retry the same healthy engine once before downgrading fallback tiers!
+            if ((error == SpeechRecognizer.ERROR_CLIENT
+                    || error == SpeechRecognizer.ERROR_SERVER
+                    || error == 11)
+                    && sameEngineTransientRetries < 1) {
+                sameEngineTransientRetries++;
+                VaaniLogger.voice("RETRY", attemptId + " transient retry #1 after " + errDesc + " on " + getActiveTierDescription());
+                detachAndDestroyAsync("transient-retry");
+                scheduleRestart(600, "transient-" + error, true);
+                return;
+            }
+
+            // Hard engine errors: destroy recognizer asynchronously and advance fallback tier
             consecutiveHardErrors++;
-            if (tryAdvanceFallback(errDesc)) {
+            if (tryAdvanceFallback(errDesc, true, false)) {
                 return;
             }
 
             // All inline tiers exhausted -> stop cleanly and guide to guaranteed Popup Mic
             userWantsListening = false;
             setState(VoiceState.ERROR, "all-tiers-exhausted");
-            cancelAndDestroy("all-tiers-exhausted");
+            detachAndDestroyAsync("all-tiers-exhausted");
             listener.onError(errDesc + ". Tap Popup Mic below (works on all phones).", true);
         }
 
@@ -1241,8 +1366,11 @@ public final class VoiceTypingController {
                 finalizeSegmentedStop("seg-eof-onresults");
                 return;
             }
+            boolean wasSegmented = segmentedSessionActive;
+            int segCountBefore = segmentResultCount;
             consecutiveHardErrors = 0;
             sameEngineTransientRetries = 0;
+            consecutiveEmptySessions = 0;
 
             String scoreMeta = scores == null ? "none" : ("len=" + scores.length);
             VaaniLogger.voice("FINAL", attemptId
@@ -1277,10 +1405,19 @@ public final class VoiceTypingController {
             }
 
             if (userWantsListening && continuousMode) {
+                // If an engine ended a segmented session via onResults instead of onSegmentResults,
+                // tear down the old AudioRecord pipe cleanly and switch to standard mic if it never emitted segments.
+                if (wasSegmented) {
+                    if (segCountBefore == 0) {
+                        segmentedUnsupportedEngines.add(engineCacheKey());
+                        VaaniLogger.voice("SEG_FALLBACK", attemptId + " engine returned onResults instead of onSegmentResults -> standard mic");
+                    }
+                    detachAndDestroyAsync("seg-onresults-reset");
+                }
                 long restartDelay = fastRestartForHold ? 120L : 240L;
                 String reason = fastRestartForHold ? "continue-held-sentence" : "next-utterance";
                 fastRestartForHold = false;
-                scheduleRestart(restartDelay, reason);
+                scheduleRestart(restartDelay, reason, false);
             } else {
                 fastRestartForHold = false;
                 userWantsListening = false;
@@ -1315,6 +1452,8 @@ public final class VoiceTypingController {
                 if (!lastSessionPartial.isEmpty() && p.length() < lastSessionPartial.length()) {
                     activeStats.partialRewriteCount++;
                 }
+                consecutiveHardErrors = 0;
+                consecutiveEmptySessions = 0;
                 lastSessionPartial = p;
                 partialRescuedOrCommitted = false;
                 activeStats.partialCount++;
@@ -1348,6 +1487,7 @@ public final class VoiceTypingController {
             segmentResultCount++;
             consecutiveHardErrors = 0;
             sameEngineTransientRetries = 0;
+            consecutiveEmptySessions = 0;
             VaaniLogger.voice("SEGMENT", attemptId + " seg#" + segmentResultCount
                     + " eofWait=" + awaitingSegmentedEof
                     + " keys=" + bundleKeys(segmentResults)
@@ -1377,8 +1517,8 @@ public final class VoiceTypingController {
             if (awaitingSegmentedEof) {
                 finalizeSegmentedStop("seg-eof-clean");
             } else if (userWantsListening && continuousMode) {
-                cancelAndDestroy("seg-unexpected-end");
-                scheduleRestart(180, "seg-end-restart");
+                detachAndDestroyAsync("seg-unexpected-end");
+                scheduleRestart(180, "seg-end-restart", false);
             } else {
                 finalizeSegmentedStop("seg-end-idle");
             }

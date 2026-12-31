@@ -31,8 +31,8 @@ echo "[2/6] Linking resources and generating R.java..."
   --java "${GEN_DIR}" \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
-  --version-code 12 \
-  --version-name "1.4.2" \
+  --version-code 13 \
+  --version-name "1.4.3" \
   --auto-add-overlay \
   "${BUILD_DIR}/compiled_res.zip"
 

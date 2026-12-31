@@ -1302,6 +1302,16 @@ public final class ScriptSeparatorEngine {
             ScriptMode mode,
             Map<String, String> customDictionary,
             boolean usePurnaViramForIndic) {
+        return process(rawText, languageId, mode, customDictionary, usePurnaViramForIndic, true);
+    }
+
+    public static String process(
+            String rawText,
+            String languageId,
+            ScriptMode mode,
+            Map<String, String> customDictionary,
+            boolean usePurnaViramForIndic,
+            boolean capitalizeStart) {
         if (rawText == null || rawText.trim().isEmpty()) {
             return "";
         }
@@ -1332,7 +1342,7 @@ public final class ScriptSeparatorEngine {
         }
 
         String finalText = out.toString();
-        if (mode == ScriptMode.PURE_ENGLISH) {
+        if (mode == ScriptMode.PURE_ENGLISH && capitalizeStart) {
             finalText = capitalizeSentenceStart(finalText);
         }
         return finalText;

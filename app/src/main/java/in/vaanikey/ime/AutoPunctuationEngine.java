@@ -92,6 +92,17 @@ public final class AutoPunctuationEngine {
             boolean usePurnaViramForIndic,
             boolean cleanFillers,
             boolean addTerminalPunctuation) {
+        return apply(input, languageId, mode, usePurnaViramForIndic, cleanFillers, addTerminalPunctuation, true);
+    }
+
+    public static String apply(
+            String input,
+            String languageId,
+            ScriptSeparatorEngine.ScriptMode mode,
+            boolean usePurnaViramForIndic,
+            boolean cleanFillers,
+            boolean addTerminalPunctuation,
+            boolean capitalizeStart) {
 
         if (input == null || input.trim().isEmpty()) {
             return "";
@@ -104,7 +115,9 @@ public final class AutoPunctuationEngine {
             if (i > 0) out.append('\n');
             String line = lines[i].trim();
             if (line.isEmpty()) continue;
-            out.append(formatLine(line, languageId, mode, usePurnaViramForIndic, cleanFillers, addTerminalPunctuation));
+            boolean lineStartsSentence = (i == 0) ? capitalizeStart : true;
+            out.append(formatLine(line, languageId, mode, usePurnaViramForIndic,
+                    cleanFillers, addTerminalPunctuation, lineStartsSentence));
         }
         return out.toString();
     }
@@ -115,7 +128,8 @@ public final class AutoPunctuationEngine {
             ScriptSeparatorEngine.ScriptMode mode,
             boolean usePurnaViramForIndic,
             boolean cleanFillers,
-            boolean addTerminalPunctuation) {
+            boolean addTerminalPunctuation,
+            boolean capitalizeStart) {
 
         String text = raw.replaceAll("[ \\t]+", " ").trim();
 
@@ -138,7 +152,9 @@ public final class AutoPunctuationEngine {
                 || text.contains(";") || text.contains(":") || text.contains("।");
 
         if (!hasInternalPunct) {
-            text = insertGreetingComma(text);
+            if (capitalizeStart) {
+                text = insertGreetingComma(text);
+            }
             text = insertClauseCommas(text);
         }
 
@@ -158,7 +174,8 @@ public final class AutoPunctuationEngine {
 
         // 6. Smart English pronoun "I" & sentence-start capitalization
         text = capitalizeEnglishPronounI(text);
-        if (mode == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH || startsWithAsciiLetter(text)) {
+        if (capitalizeStart
+                && (mode == ScriptSeparatorEngine.ScriptMode.PURE_ENGLISH || startsWithAsciiLetter(text))) {
             text = ScriptSeparatorEngine.capitalizeSentenceStart(text);
         }
 
