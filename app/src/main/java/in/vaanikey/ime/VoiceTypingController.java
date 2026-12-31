@@ -22,9 +22,11 @@ import android.speech.SpeechRecognizer;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -183,9 +185,13 @@ public final class VoiceTypingController {
     // API 33+ continuous mic-owned segmented streaming (EXTRA_AUDIO_SOURCE + EXTRA_SEGMENTED_SESSION)
     private static final int AUDIO_SAMPLE_RATE = 16000;
     private static final long SEGMENTED_EOF_WAIT_MS = 900L;
+    private static final long NON_SEG_STOP_WAIT_MS = 1200L;
+    private static final int SEGMENTED_MAX_FAILURES = 2;
     private final Set<String> segmentedUnsupportedEngines = new HashSet<>();
+    private final Map<String, Integer> segmentedFailureCounts = new HashMap<>();
     private volatile boolean segmentedSessionActive = false;
     private volatile boolean awaitingSegmentedEof = false;
+    private volatile boolean awaitingNonSegFinal = false;
     private volatile boolean audioPumpRunning = false;
     private int segmentResultCount = 0;
     private AudioRecord audioRecord;
@@ -203,6 +209,13 @@ public final class VoiceTypingController {
         if (awaitingSegmentedEof) {
             VaaniLogger.voice("SEG_EOF_TIMEOUT", currentAttemptId + " finalizing stop after " + SEGMENTED_EOF_WAIT_MS + "ms");
             finalizeSegmentedStop("eof-timeout");
+        }
+    };
+
+    private final Runnable nonSegStopTimeoutRunnable = () -> {
+        if (awaitingNonSegFinal) {
+            VaaniLogger.voice("NONSEG_STOP_TIMEOUT", currentAttemptId + " finalizing stop after " + NON_SEG_STOP_WAIT_MS + "ms");
+            finalizeNonSegStop("nonseg-stop-timeout");
         }
     };
 
@@ -441,7 +454,9 @@ public final class VoiceTypingController {
 
     private void finalizeSegmentedStop(String reason) {
         mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
+        mainHandler.removeCallbacks(nonSegStopTimeoutRunnable);
         awaitingSegmentedEof = false;
+        awaitingNonSegFinal = false;
         segmentedSessionActive = false;
         pushToTalkMode = false;
         stopAudioPump();
@@ -450,6 +465,38 @@ public final class VoiceTypingController {
         setState(VoiceState.IDLE, "stopped");
         listener.onRmsChanged(0f);
         listener.onStateChanged(false, "Voice paused");
+    }
+
+    private void finalizeNonSegStop(String reason) {
+        mainHandler.removeCallbacks(nonSegStopTimeoutRunnable);
+        awaitingNonSegFinal = false;
+        pushToTalkMode = false;
+        rescuePartialIfAny(reason);
+        cancelAndDestroy(reason);
+        setState(VoiceState.IDLE, "stopped");
+        listener.onRmsChanged(0f);
+        listener.onStateChanged(false, "Voice paused");
+    }
+
+    private boolean recordSegmentedFailure(String reason) {
+        String key = engineCacheKey();
+        int count = (segmentedFailureCounts.containsKey(key) ? segmentedFailureCounts.get(key) : 0) + 1;
+        segmentedFailureCounts.put(key, count);
+        if (count >= SEGMENTED_MAX_FAILURES) {
+            segmentedUnsupportedEngines.add(key);
+            VaaniLogger.voice("SEG_DISABLE", key + " disabled after " + count + " failures (" + reason + ")");
+            return true;
+        }
+        VaaniLogger.voice("SEG_RETRY_ALLOWED", key + " fail " + count + "/" + SEGMENTED_MAX_FAILURES + " (" + reason + ")");
+        return false;
+    }
+
+    private static boolean sharesOpeningWord(String prev, String next) {
+        if (prev == null || next == null) return false;
+        String[] pw = prev.trim().toLowerCase(Locale.ROOT).split("\\s+");
+        String[] nw = next.trim().toLowerCase(Locale.ROOT).split("\\s+");
+        if (pw.length == 0 || nw.length == 0) return false;
+        return pw[0].equals(nw[0]) || prev.trim().toLowerCase(Locale.ROOT).startsWith(next.trim().toLowerCase(Locale.ROOT));
     }
 
     private ParcelFileDescriptor startAudioPipe(String attemptId, long gen) {
@@ -632,12 +679,29 @@ public final class VoiceTypingController {
             mainHandler.postDelayed(segmentedStopTimeoutRunnable, SEGMENTED_EOF_WAIT_MS);
             return;
         }
+        if (!segmentedSessionActive && wasListening && recognizer != null
+                && !awaitingNonSegFinal && (activeStats.didBeginSpeech || hasPartial)) {
+            setState(VoiceState.STOPPING, "user-stop-nonseg-wait");
+            userWantsListening = false;
+            awaitingNonSegFinal = true;
+            mainHandler.removeCallbacks(nonSegStopTimeoutRunnable);
+            mainHandler.postDelayed(nonSegStopTimeoutRunnable, NON_SEG_STOP_WAIT_MS);
+            try {
+                recognizer.stopListening();
+            } catch (RuntimeException e) {
+                VaaniLogger.error("REC_STOP_EX", currentAttemptId + " " + e.getClass().getSimpleName() + ":" + e.getMessage());
+                finalizeNonSegStop("nonseg-stop-ex");
+            }
+            return;
+        }
         setState(VoiceState.STOPPING, "user-stop");
         userWantsListening = false;
         awaitingSegmentedEof = false;
+        awaitingNonSegFinal = false;
         segmentedSessionActive = false;
         pushToTalkMode = false;
         mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
+        mainHandler.removeCallbacks(nonSegStopTimeoutRunnable);
         stopAudioPump();
         rescuePartialIfAny("user-stop");
         cancelAndDestroy("user-stop");
@@ -656,10 +720,12 @@ public final class VoiceTypingController {
         }
         userWantsListening = false;
         awaitingSegmentedEof = false;
+        awaitingNonSegFinal = false;
         segmentedSessionActive = false;
         pushToTalkMode = false;
         mainHandler.removeCallbacks(restartRunnable);
         mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
+        mainHandler.removeCallbacks(nonSegStopTimeoutRunnable);
         pendingRestartReason = "";
         stopAudioPump();
         rescuePartialIfAny("destroy");
@@ -720,9 +786,24 @@ public final class VoiceTypingController {
         segmentedSessionActive = false;
         final SpeechRecognizer old = recognizer;
         recognizer = null;
-        closeReadPipe();
+        final ParcelFileDescriptor oldReadFd = audioReadFd;
+        audioReadFd = null;
         if (old != null) {
-            mainHandler.post(() -> safeCancelAndDestroy(old, reason));
+            mainHandler.post(() -> {
+                safeCancelAndDestroy(old, reason);
+                closePipeQuietly(oldReadFd);
+            });
+        } else {
+            closePipeQuietly(oldReadFd);
+        }
+    }
+
+    private static void closePipeQuietly(ParcelFileDescriptor fd) {
+        if (fd != null) {
+            try {
+                fd.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 
@@ -880,7 +961,9 @@ public final class VoiceTypingController {
     private void startSessionInternal() {
         if (!userWantsListening) return;
         mainHandler.removeCallbacks(segmentedStopTimeoutRunnable);
+        mainHandler.removeCallbacks(nonSegStopTimeoutRunnable);
         awaitingSegmentedEof = false;
+        awaitingNonSegFinal = false;
         sessionCounter++;
         recognizerGeneration++;
         final long gen = recognizerGeneration;
@@ -911,19 +994,16 @@ public final class VoiceTypingController {
                     + " " + getActiveTierDescription()
                     + " " + summarizeIntent(intent));
             listener.onStateChanged(true, buildListeningLabel());
+            // Keep audioReadFd open until session teardown: SpeechRecognizer queues startListening()
+            // while bindService() connects asynchronously, so closing readFd here causes instant EPIPE!
             recognizer.startListening(intent);
-            // Binder already duplicated readFd into the RecognitionService process;
-            // close our local reader copy so only the service holds the read end.
-            if (audioPipe != null) {
-                closeReadPipe();
-            }
         } catch (RuntimeException e) {
             VaaniLogger.error("START_EX", attemptId
                     + " seg=" + segmentedSessionActive
                     + " " + getActiveTierDescription()
                     + " ex=" + e.getClass().getSimpleName() + ":" + e.getMessage());
             if (segmentedSessionActive) {
-                segmentedUnsupportedEngines.add(engineCacheKey());
+                recordSegmentedFailure("start-ex-" + e.getClass().getSimpleName());
                 cancelAndDestroy("seg-start-ex");
                 scheduleRestart(180, "seg-start-fallback", true);
                 return;
@@ -1183,6 +1263,11 @@ public final class VoiceTypingController {
                 finalizeSegmentedStop("seg-eof-err-" + error);
                 return;
             }
+            if (awaitingNonSegFinal) {
+                VaaniLogger.voice("NONSEG_STOP_ERR", attemptId + " " + errDesc);
+                finalizeNonSegStop("nonseg-stop-err-" + error);
+                return;
+            }
             if (!userWantsListening) {
                 VaaniLogger.voice("ERROR_IGNORED", attemptId + " " + errDesc + " (stopped) " + activeStats.summary());
                 return;
@@ -1201,7 +1286,7 @@ public final class VoiceTypingController {
                     && (segUnsupportedErr || segSilentAudioMismatch)) {
                 VaaniLogger.voice("SEG_FALLBACK", attemptId + " engine rejected/ignored segmented mode: "
                         + errDesc + " nzRms=" + activeStats.rmsNonZeroCount + " -> standard mic");
-                segmentedUnsupportedEngines.add(engineCacheKey());
+                recordSegmentedFailure("err-" + error);
                 rescuePartialIfAny("seg-fallback-" + error);
                 detachAndDestroyAsync("seg-fallback");
                 scheduleRestart(180, "seg-fallback-" + error, true);
@@ -1370,7 +1455,7 @@ public final class VoiceTypingController {
                     ? results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
                     : null;
 
-            if (!userWantsListening && !awaitingSegmentedEof) {
+            if (!userWantsListening && !awaitingSegmentedEof && !awaitingNonSegFinal) {
                 VaaniLogger.voice("FINAL_IGNORED", attemptId + " (stopped) "
                         + " keys=" + bundleKeys(results)
                         + " candidates=" + VaaniLogger.describeCandidates(matches, scores, passwordMode));
@@ -1385,6 +1470,17 @@ public final class VoiceTypingController {
                     listener.onFinalResult(matches.get(0), matches.get(0));
                 }
                 finalizeSegmentedStop("seg-eof-onresults");
+                return;
+            }
+            if (awaitingNonSegFinal) {
+                VaaniLogger.voice("NONSEG_FINAL", attemptId + " trailing onResults during stop wait: "
+                        + VaaniLogger.describeCandidates(matches, scores, passwordMode));
+                if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
+                    partialRescuedOrCommitted = true;
+                    lastSessionPartial = "";
+                    listener.onFinalResult(matches.get(0), matches.get(0));
+                }
+                finalizeNonSegStop("nonseg-stop-onresults");
                 return;
             }
             boolean wasSegmented = segmentedSessionActive;
@@ -1427,10 +1523,10 @@ public final class VoiceTypingController {
 
             if (userWantsListening && (continuousMode || pushToTalkMode)) {
                 // If an engine ended a segmented session via onResults instead of onSegmentResults,
-                // tear down the old AudioRecord pipe cleanly and switch to standard mic if it never emitted segments.
+                // tear down the old AudioRecord pipe cleanly and switch to standard mic if it keeps doing so.
                 if (wasSegmented) {
                     if (segCountBefore == 0) {
-                        segmentedUnsupportedEngines.add(engineCacheKey());
+                        recordSegmentedFailure("onresults-instead-of-segment");
                         VaaniLogger.voice("SEG_FALLBACK", attemptId + " engine returned onResults instead of onSegmentResults -> standard mic");
                     }
                     detachAndDestroyAsync("seg-onresults-reset");
@@ -1457,7 +1553,8 @@ public final class VoiceTypingController {
                     ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     : null;
             if (!userWantsListening) {
-                if (awaitingSegmentedEof && matches != null && !matches.isEmpty() && matches.get(0) != null) {
+                if ((awaitingSegmentedEof || awaitingNonSegFinal)
+                        && matches != null && !matches.isEmpty() && matches.get(0) != null) {
                     String tail = matches.get(0).trim();
                     if (tail.length() > lastSessionPartial.length()) {
                         lastSessionPartial = tail;
@@ -1482,6 +1579,19 @@ public final class VoiceTypingController {
             if (!p.equals(lastSessionPartial)) {
                 if (!lastSessionPartial.isEmpty() && p.length() < lastSessionPartial.length()) {
                     activeStats.partialRewriteCount++;
+                    // In non-segmented mode, some Google TTS builds reset partial text mid-sentence
+                    // after a pause (e.g. "तो चलो आप देखते है" -> "सही") and then return null onResults!
+                    // Bank the previous partial before overwriting so the first half is NEVER lost.
+                    if (!segmentedSessionActive
+                            && lastSessionPartial.length() >= 8
+                            && p.length() * 2 <= lastSessionPartial.length()
+                            && !sharesOpeningWord(lastSessionPartial, p)) {
+                        String banked = lastSessionPartial;
+                        VaaniLogger.voice("PARTIAL_RESET_SAVE", attemptId
+                                + " saving=" + VaaniLogger.describeText(banked, passwordMode)
+                                + " before=" + VaaniLogger.describeText(p, passwordMode));
+                        listener.onRescuePartial(banked);
+                    }
                 }
                 consecutiveHardErrors = 0;
                 consecutiveEmptySessions = 0;
@@ -1516,6 +1626,7 @@ public final class VoiceTypingController {
                 return;
             }
             segmentResultCount++;
+            segmentedFailureCounts.remove(engineCacheKey());
             consecutiveHardErrors = 0;
             sameEngineTransientRetries = 0;
             consecutiveEmptySessions = 0;

@@ -1292,7 +1292,7 @@ public class VaaniInputMethodService extends InputMethodService {
         VaaniLogger.voice("PTT_RELEASE", "reason=" + reason + " heldMs=" + heldMs + " seg=" + wasSeg);
         feedback.vibrateMicStop(prefs.isHapticEnabled());
         feedback.playMicStopCue(prefs.isSoundCuesEnabled());
-        if (wasSeg) {
+        if (voiceController.isListening()) {
             updateVoicePanelVisualState(false, "Finishing & inserting text…");
             updateMicButtonOnly();
         }
