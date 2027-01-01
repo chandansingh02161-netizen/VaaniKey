@@ -747,40 +747,17 @@ public class VaaniInputMethodService extends InputMethodService {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.addView(createVoiceActionBtn("↕ Resize", "Resize keyboard height", v -> openResizePanel()));
-        row2.addView(createVoiceActionBtn("🌐 Languages", "Manage languages and layouts", v -> {
-            closeAllSubPanels();
-            syncPanelVisibility();
-            openActivity(LanguagesActivity.class);
-        }));
         row2.addView(createVoiceActionBtn("◐ Theme", "Open keyboard theme settings", v -> {
             closeAllSubPanels();
             syncPanelVisibility();
             openSettingsCategory(SettingsCategoryActivity.CAT_THEME);
         }));
-        quickToolsPanel.addView(row2, matchWrapWithMargins(0, 0, 0, dp(6)));
-
-        LinearLayout row3 = new LinearLayout(this);
-        row3.setOrientation(LinearLayout.HORIZONTAL);
-        row3.addView(createVoiceActionBtn("🎙 Voice", "Open voice typing settings", v -> {
-            closeAllSubPanels();
-            syncPanelVisibility();
-            openSettingsCategory(SettingsCategoryActivity.CAT_VOICE);
-        }));
-        row3.addView(createVoiceActionBtn("🌐 Script: " + shortToolbarModeName(prefs.getScriptMode()),
-                "Switch script separation mode", v -> {
-            ScriptSeparatorEngine.ScriptMode next = prefs.cycleScriptMode();
-            syncVoiceConfig();
-            rebuildQuickToolsPanel();
-            rebuildKeyboardRows();
-            feedback.vibrateKey(prefs.isHapticEnabled());
-            announceSmart(describeScriptMode(next));
-        }));
-        row3.addView(createVoiceActionBtn("⚙ Settings", "Open VaaniKey settings", v -> {
+        row2.addView(createVoiceActionBtn("⚙ Settings", "Open VaaniKey settings", v -> {
             closeAllSubPanels();
             syncPanelVisibility();
             openCompanionApp();
         }));
-        quickToolsPanel.addView(row3, matchWrap());
+        quickToolsPanel.addView(row2, matchWrap());
     }
 
     private void rebuildResizePanel() {

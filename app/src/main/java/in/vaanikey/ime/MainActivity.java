@@ -54,9 +54,6 @@ public class MainActivity extends Activity {
     private SettingsUi.NavRow clipboardRow;
     private SettingsUi.NavRow dictionaryRow;
     private SettingsUi.NavRow emojisRow;
-    private SettingsUi.NavRow accessibilityRow;
-    private SettingsUi.NavRow testRow;
-    private SettingsUi.NavRow logsRow;
     private SettingsUi.NavRow updatesRow;
     private SettingsUi.NavRow aboutRow;
 
@@ -225,28 +222,11 @@ public class MainActivity extends Activity {
         emojisRow = SettingsUi.navRow(this, "☺", "Emojis", "",
                 v -> openCategory(SettingsCategoryActivity.CAT_EMOJIS));
         settingsGroup.addView(emojisRow.root);
-        settingsGroup.addView(SettingsUi.divider(this));
-
-        accessibilityRow = SettingsUi.navRow(this, "♿", "Accessibility & TalkBack", "",
-                v -> openCategory(SettingsCategoryActivity.CAT_ACCESSIBILITY));
-        settingsGroup.addView(accessibilityRow.root);
 
         content.addView(settingsGroup, SettingsUi.cardMargins(this));
 
-        // ─── Tools, Logs & Updates ──────────────────────────────────────────
-        content.addView(SettingsUi.groupHeader(this, "Advanced"));
+        // ─── Updates & About ────────────────────────────────────────────────
         LinearLayout aboutGroup = SettingsUi.groupCard(this);
-
-        testRow = SettingsUi.navRow(this, "⌨", "Test keyboard",
-                "Try typing and voice input",
-                v -> openCategory(SettingsCategoryActivity.CAT_TEST_PAD));
-        aboutGroup.addView(testRow.root);
-        aboutGroup.addView(SettingsUi.divider(this));
-
-        logsRow = SettingsUi.navRow(this, "📋", "Diagnostic logs", "",
-                v -> startActivity(new Intent(this, LogActivity.class)));
-        aboutGroup.addView(logsRow.root);
-        aboutGroup.addView(SettingsUi.divider(this));
 
         updatesRow = SettingsUi.navRow(this, "↻", "App updates", "",
                 v -> openCategory(SettingsCategoryActivity.CAT_UPDATES));
@@ -352,12 +332,10 @@ public class MainActivity extends Activity {
         if (!prefs.isUseVoiceTyping()) {
             voiceRow.setSummary("Off");
         } else {
-            String engine = prefs.getSpeechEngineComponent().isEmpty() ? "System default" : "Custom engine";
-            String pauseSec = String.format(java.util.Locale.ROOT, "%.1fs pause", prefs.getPauseToleranceMs() / 1000f);
-            voiceRow.setSummary(engine
-                    + " • " + (prefs.isContinuousVoice() ? "Continuous" : "Single tap")
-                    + " • " + pauseSec
-                    + (prefs.isPreferOffline() ? " • Offline" : ""));
+            String modeLabel = prefs.isRamblerMode() ? "Rambler" : "Standard";
+            voiceRow.setSummary(modeLabel
+                    + (prefs.isPreferOffline() ? " • Faster voice typing" : "")
+                    + (prefs.isAutoLangSwitch() ? " • Auto-detect" : ""));
         }
 
         // Clipboard summary
@@ -376,26 +354,6 @@ public class MainActivity extends Activity {
         int recentEmojiCount = prefs.getRecentEmojis().size();
         emojisRow.setSummary((prefs.isShowEmojiKey() ? "Emoji key on" : "In menu only")
                 + " • " + recentEmojiCount + " recent");
-
-        // Accessibility summary
-        accessibilityRow.setSummary((prefs.isSilenceTalkBackDuringMic() ? "Silence during mic" : "TalkBack normal")
-                + " • " + (prefs.isHindiAnnouncements() ? "Hindi cues" : "English cues")
-                + (prefs.isLiftToType() ? " • Lift-to-type" : ""));
-
-        // Logs summary
-        int totalLogs = VaaniLogger.getTotalCount();
-        int errLogs = VaaniLogger.getCount(DiagnosticLogBuffer.Category.ERROR);
-        int crashLogs = VaaniLogger.getCount(DiagnosticLogBuffer.Category.CRASH);
-        boolean hasCrashFile = VaaniLogger.hasCrashReport();
-        StringBuilder logSum = new StringBuilder();
-        logSum.append(prefs.isDiagnosticLoggingEnabled() ? "On" : "Paused")
-                .append(" • ").append(totalLogs).append(" entries");
-        if (crashLogs > 0 || hasCrashFile) {
-            logSum.append(" • CRASH saved");
-        } else if (errLogs > 0) {
-            logSum.append(" (").append(errLogs).append(" errors)");
-        }
-        logsRow.setSummary(logSum.toString());
 
         // Updates summary
         String curVer = AppUpdater.getCurrentVersionName(this);

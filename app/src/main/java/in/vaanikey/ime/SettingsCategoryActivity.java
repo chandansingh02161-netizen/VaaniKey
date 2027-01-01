@@ -609,120 +609,17 @@ public class SettingsCategoryActivity extends Activity {
                 prefs.isUseVoiceTyping(), prefs::setUseVoiceTyping));
         body.addView(masterCard, SettingsUi.cardMargins(this));
 
-        // Group 1: Input & accuracy
-        body.addView(SettingsUi.groupHeader(this, "Dictation"));
-        LinearLayout inputCard = SettingsUi.groupCard(this);
-        inputCard.addView(SettingsUi.switchRow(this,
-                "Continuous hands-free listening",
-                "Auto-restarts mic after pauses until you tap Stop",
-                prefs.isContinuousVoice(), prefs::setContinuousVoice));
-        inputCard.addView(SettingsUi.fullDivider(this));
-        inputCard.addView(SettingsUi.switchRow(this,
-                "Wait for complete sentence before typing",
-                "Holds incomplete mid-sentence chunks (e.g. 'लेकिन', 'अगर…') and processes the full sentence together",
-                prefs.isWaitForCompleteSentence(), prefs::setWaitForCompleteSentence));
-        inputCard.addView(SettingsUi.divider(this));
-        inputCard.addView(SettingsUi.switchRow(this,
-                "Live dictation text inside app",
-                "Shows draft composing text while speaking (turn off to type only finalized sentences)",
-                prefs.isLiveComposingInApp(), prefs::setLiveComposingInApp));
-        inputCard.addView(SettingsUi.fullDivider(this));
-        inputCard.addView(SettingsUi.switchRow(this,
-                "Prefer offline speech recognition",
-                "Uses downloaded on-device voice packs when available",
-                prefs.isPreferOffline(), prefs::setPreferOffline));
-        inputCard.addView(SettingsUi.fullDivider(this));
-        inputCard.addView(SettingsUi.switchRow(this,
-                "Auto-detect voice language across enabled keyboards",
-                "Automatically switches spoken language (e.g. Hindi + English) even when typing keyboard is English. Safely falls back if offline packs are missing.",
-                prefs.isAutoLangSwitch(), prefs::setAutoLangSwitch));
-        inputCard.addView(SettingsUi.fullDivider(this));
-        inputCard.addView(SettingsUi.switchRow(this,
-                "Voice editing & language commands",
-                "Say 'delete last word', 'undo', 'clear all', 'switch to english'",
-                prefs.isVoiceCommandsEnabled(), prefs::setVoiceCommandsEnabled));
-        inputCard.addView(SettingsUi.fullDivider(this));
-
-        TextView pauseLabel = new TextView(this);
-        pauseLabel.setText("Pause tolerance (before cutting sentence)");
-        pauseLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        pauseLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        pauseLabel.setTextColor(t.textPrimary);
-        pauseLabel.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 12), SettingsUi.dp(this, 18), SettingsUi.dp(this, 4));
-        inputCard.addView(pauseLabel);
-
-        RadioGroup pauseGroup = new RadioGroup(this);
-        pauseGroup.setPadding(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), SettingsUi.dp(this, 8));
-        int[] pauseVals = {2200, 3500, 5500, 7500};
-        String[] pauseLabels = {"Short (2.2s)", "Normal (3.5s — Recommended)", "Long (5.5s)", "Very Long (7.5s)"};
-        int curPause = prefs.getPauseToleranceMs();
-        boolean matched = false;
-        for (int i = 0; i < pauseVals.length; i++) {
-            RadioButton rb = SettingsUi.radioRow(this, pauseLabels[i], String.valueOf(pauseVals[i]));
-            if (curPause == pauseVals[i]) {
-                rb.setChecked(true);
-                matched = true;
-            }
-            pauseGroup.addView(rb);
-        }
-        if (!matched) ((RadioButton) pauseGroup.getChildAt(1)).setChecked(true);
-        pauseGroup.setOnCheckedChangeListener((g, id) -> {
-            RadioButton b = g.findViewById(id);
-            if (b != null) prefs.setPauseToleranceMs(Integer.parseInt(b.getTag().toString()));
-        });
-        inputCard.addView(pauseGroup);
-        body.addView(inputCard, SettingsUi.cardMargins(this));
-
-        // Group 1b: Voice typing language (decoupled from manual typing keyboard!)
-        body.addView(SettingsUi.groupHeader(this, "Voice typing language"));
-        LinearLayout voiceLangCard = SettingsUi.contentCard(this);
-        TextView vlDesc = new TextView(this);
-        vlDesc.setText("Keep your manual keyboard on English while speaking Hindi or mixed-script languages automatically.");
-        vlDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        vlDesc.setTextColor(t.textSecondary);
-        vlDesc.setPadding(SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 4), SettingsUi.dp(this, 6));
-        voiceLangCard.addView(vlDesc);
-
-        RadioGroup vlGroup = new RadioGroup(this);
-        String savedVl = prefs.getVoiceLanguageMode();
-        RadioButton rbAuto = SettingsUi.radioRow(this,
-                "Auto-detect from enabled keyboards (Recommended)",
-                VoiceLocaleResolver.MODE_AUTO);
-        vlGroup.addView(rbAuto);
-        boolean vlMatched = VoiceLocaleResolver.MODE_AUTO.equalsIgnoreCase(savedVl);
-        rbAuto.setChecked(vlMatched);
-        for (String id : prefs.getEnabledLanguages()) {
-            LanguageProfile lp = LanguageProfile.getById(id);
-            RadioButton rb = SettingsUi.radioRow(this,
-                    "Always use " + lp.getDisplayLabel() + " (" + lp.voiceLocale + ")",
-                    lp.id);
-            if (lp.id.equals(savedVl)) {
-                rb.setChecked(true);
-                vlMatched = true;
-            }
-            vlGroup.addView(rb);
-        }
-        if (!vlMatched) rbAuto.setChecked(true);
-        vlGroup.setOnCheckedChangeListener((g, id) -> {
-            RadioButton b = g.findViewById(id);
-            if (b != null && b.getTag() != null) {
-                prefs.setVoiceLanguageMode(b.getTag().toString());
-            }
-        });
-        voiceLangCard.addView(vlGroup);
-        body.addView(voiceLangCard, SettingsUi.cardMargins(this));
-
-        // Group 1c: Pixel-style Dictation type (Standard vs Rambler) + Optional Gemini Key
-        body.addView(SettingsUi.groupHeader(this, "Dictation type (Pixel-style)"));
+        // Group 1: Pixel-style Dictation type (Standard vs Rambler)
+        body.addView(SettingsUi.groupHeader(this, "Dictation type"));
         LinearLayout aiCard = SettingsUi.groupCard(this);
 
         RadioGroup dtGroup = new RadioGroup(this);
         dtGroup.setPadding(SettingsUi.dp(this, 12), SettingsUi.dp(this, 6), SettingsUi.dp(this, 12), SettingsUi.dp(this, 6));
         RadioButton rbStandard = SettingsUi.radioRow(this,
-                "Standard — Word-for-word live voice typing with multi-script separation",
+                "Standard — Word-for-word live voice typing",
                 VaaniPrefs.DICTATION_STANDARD);
         RadioButton rbRambler = SettingsUi.radioRow(this,
-                "Rambler (AI & Smart Cleanup) — Natural continuous speech: removes filler words, auto-punctuates, and separates Hindi / Gujarati / Marathi / English mid-sentence",
+                "Rambler — Smart continuous speech: removes filler words, auto-punctuates, and separates Hindi / Gujarati / Marathi / English mid-sentence",
                 VaaniPrefs.DICTATION_RAMBLER);
         dtGroup.addView(rbStandard);
         dtGroup.addView(rbRambler);
@@ -747,8 +644,8 @@ public class SettingsCategoryActivity extends Activity {
         TextView keyStatus = new TextView(this);
         boolean hasKey = !prefs.getGeminiApiKey().isEmpty();
         keyStatus.setText(hasKey
-                ? "Gemini API key (for Cloud AI Rambler): Saved (••••" + prefs.getGeminiApiKey().substring(Math.max(0, prefs.getGeminiApiKey().length() - 4)) + ")"
-                : "Gemini API key: Not set (Rambler uses built-in voice + local filler cleanup)");
+                ? "Gemini API key: Saved (••••" + prefs.getGeminiApiKey().substring(Math.max(0, prefs.getGeminiApiKey().length() - 4)) + ")"
+                : "Gemini API key: Not set (Rambler uses built-in voice + smart local cleanup)");
         keyStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         keyStatus.setTextColor(t.textPrimary);
         keyStatus.setPadding(0, 0, 0, SettingsUi.dp(this, 8));
@@ -759,7 +656,7 @@ public class SettingsCategoryActivity extends Activity {
                 v -> showGeminiKeyDialog(keyStatus)));
 
         TextView aiPrivacy = new TextView(this);
-        aiPrivacy.setText("Privacy: Audio is sent to Google Gemini only when Rambler is selected with a saved key and you tap/hold the mic. Your key stays on this device and is never logged.");
+        aiPrivacy.setText("Privacy: Audio is sent to Google Gemini only when Rambler is selected with a saved key. Your key stays on this device.");
         aiPrivacy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         aiPrivacy.setTextColor(t.textSecondary);
         aiPrivacy.setPadding(0, SettingsUi.dp(this, 8), 0, 0);
@@ -768,64 +665,63 @@ public class SettingsCategoryActivity extends Activity {
         aiCard.addView(keyRow);
         body.addView(aiCard, SettingsUi.cardMargins(this));
 
-        // Group 2: Speech Engine & Diagnostics
-        body.addView(SettingsUi.groupHeader(this, "Speech engine"));
-        LinearLayout engCard = SettingsUi.contentCard(this);
-        RadioGroup engineGroup = new RadioGroup(this);
-        String savedEngine = prefs.getSpeechEngineComponent();
-        List<VoiceTypingController.EngineInfo> engines = VoiceTypingController.listAvailableEngines(this);
-        boolean matchedSaved = false;
-        for (VoiceTypingController.EngineInfo info : engines) {
-            RadioButton rb = SettingsUi.radioRow(this, info.label, info.componentFlat);
-            if (info.componentFlat.equals(savedEngine)) {
+        // Group 2: Voice options (clean Pixel Gboard toggles)
+        body.addView(SettingsUi.groupHeader(this, "Voice options"));
+        LinearLayout inputCard = SettingsUi.groupCard(this);
+        inputCard.addView(SettingsUi.switchRow(this,
+                "Faster voice typing",
+                "Uses on-device speech recognition when available",
+                prefs.isPreferOffline(), prefs::setPreferOffline));
+        inputCard.addView(SettingsUi.fullDivider(this));
+        inputCard.addView(SettingsUi.switchRow(this,
+                "Auto-detect voice language",
+                "Automatically switches spoken language across enabled keyboards",
+                prefs.isAutoLangSwitch(), prefs::setAutoLangSwitch));
+        inputCard.addView(SettingsUi.fullDivider(this));
+        inputCard.addView(SettingsUi.switchRow(this,
+                "Voice editing commands",
+                "Say 'delete last word', 'undo', 'clear all', 'switch to english'",
+                prefs.isVoiceCommandsEnabled(), prefs::setVoiceCommandsEnabled));
+        body.addView(inputCard, SettingsUi.cardMargins(this));
+
+        // Group 3: Voice typing language
+        body.addView(SettingsUi.groupHeader(this, "Voice typing language"));
+        LinearLayout voiceLangCard = SettingsUi.contentCard(this);
+        TextView vlDesc = new TextView(this);
+        vlDesc.setText("Keep your manual keyboard on English while speaking Hindi, Gujarati, Marathi, or mixed-script automatically.");
+        vlDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        vlDesc.setTextColor(t.textSecondary);
+        vlDesc.setPadding(SettingsUi.dp(this, 4), 0, SettingsUi.dp(this, 4), SettingsUi.dp(this, 6));
+        voiceLangCard.addView(vlDesc);
+
+        RadioGroup vlGroup = new RadioGroup(this);
+        String savedVl = prefs.getVoiceLanguageMode();
+        RadioButton rbAuto = SettingsUi.radioRow(this,
+                "Auto-detect from enabled languages (Recommended)",
+                VoiceLocaleResolver.MODE_AUTO);
+        vlGroup.addView(rbAuto);
+        boolean vlMatched = VoiceLocaleResolver.MODE_AUTO.equalsIgnoreCase(savedVl);
+        rbAuto.setChecked(vlMatched);
+        for (String id : prefs.getEnabledLanguages()) {
+            LanguageProfile lp = LanguageProfile.getById(id);
+            RadioButton rb = SettingsUi.radioRow(this,
+                    "Always use " + lp.getDisplayLabel() + " (" + lp.voiceLocale + ")",
+                    lp.id);
+            if (lp.id.equals(savedVl)) {
                 rb.setChecked(true);
-                matchedSaved = true;
+                vlMatched = true;
             }
-            engineGroup.addView(rb);
+            vlGroup.addView(rb);
         }
-        if (!matchedSaved && engineGroup.getChildCount() > 0) {
-            ((RadioButton) engineGroup.getChildAt(0)).setChecked(true);
-        }
-        engineGroup.setOnCheckedChangeListener((g, id) -> {
+        if (!vlMatched) rbAuto.setChecked(true);
+        vlGroup.setOnCheckedChangeListener((g, id) -> {
             RadioButton b = g.findViewById(id);
             if (b != null && b.getTag() != null) {
-                prefs.setSpeechEngineComponent(b.getTag().toString());
+                prefs.setVoiceLanguageMode(b.getTag().toString());
             }
         });
-        engCard.addView(engineGroup);
-
-        boolean recAvail = SpeechRecognizer.isRecognitionAvailable(this);
-        boolean onDeviceAvail = VoiceTypingController.isOnDeviceAvailable(this);
-        TextView diag = new TextView(this);
-        diag.setText("System Recognizer: " + (recAvail ? "Available ✓" : "Missing ✗")
-                + "  •  On-Device: " + (onDeviceAvail ? "Yes ✓" : "No")
-                + "  •  Engines: " + Math.max(0, engines.size() - 1));
-        diag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        diag.setTextColor(t.textSecondary);
-        diag.setPadding(0, SettingsUi.dp(this, 8), 0, SettingsUi.dp(this, 10));
-        engCard.addView(diag);
-
-        engCard.addView(SettingsUi.secondaryButton(this, "Test Voice Input Now (Popup Mic)", v -> launchVoiceTest()));
-        body.addView(engCard, SettingsUi.cardMargins(this));
-
-        // Honest Multi-Script Accuracy Info Card
-        body.addView(SettingsUi.groupHeader(this, "About voice recognition"));
-        LinearLayout infoCard = SettingsUi.contentCard(this);
-        TextView accInfo = new TextView(this);
-        accInfo.setText("VaaniKey uses Android's SpeechRecognizer + "
-                + ScriptSeparatorEngine.getTotalBuiltInDictionarySize()
-                + " built-in dictionary entries across "
-                + MultiScriptDictionaries.getSupportedScriptCount()
-                + " Indian & Urdu scripts (plus your Personal Dictionary).\n\n"
-                + "No current ASR engine (including Gboard, Whisper, or Sarvam) achieves 98% "
-                + "exact-word accuracy on live code-switched speech across all languages. "
-                + "Tip: On Samsung devices, 'System Default' often performs faster with real "
-                + "confidence scores than AiAi.");
-        accInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        accInfo.setTextColor(t.textSecondary);
-        accInfo.setLineSpacing(SettingsUi.dp(this, 2), 1f);
-        infoCard.addView(accInfo);
-        body.addView(infoCard, SettingsUi.cardMargins(this));
+        voiceLangCard.addView(vlGroup);
+        body.addView(voiceLangCard, SettingsUi.cardMargins(this));
     }
 
     private void populateAccessibility(LinearLayout body) {
