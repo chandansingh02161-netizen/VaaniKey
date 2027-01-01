@@ -1,5 +1,7 @@
 # Build artifacts
 build-cli/
+build-ci/
+build-deps/
 build-release/
 build-tests/
 build/

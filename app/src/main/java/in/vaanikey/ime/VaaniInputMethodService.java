@@ -77,6 +77,8 @@ public class VaaniInputMethodService extends InputMethodService {
     private VoiceTypingController voiceController;
     private GeminiVoiceTranscriber geminiTranscriber;
     private boolean geminiActiveForPtt = false;
+    private LocalWhisperTranscriber whisperTranscriber;
+    private boolean whisperActiveForPtt = false;
     private ThemePalette palette;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Deque<UndoRecord> undoStack = new ArrayDeque<>();
@@ -173,6 +175,7 @@ public class VaaniInputMethodService extends InputMethodService {
         }
         voiceController = new VoiceTypingController(this, new VoiceListenerImpl());
         geminiTranscriber = new GeminiVoiceTranscriber(this, new GeminiListenerImpl());
+        whisperTranscriber = new LocalWhisperTranscriber(this, new WhisperListenerImpl());
         syncVoiceConfig();
         VaaniLogger.ime("CREATE", "VaaniInputMethodService created");
     }
@@ -336,6 +339,8 @@ public class VaaniInputMethodService extends InputMethodService {
         stopBackspaceRepeat();
         if (pushToTalkActive) {
             stopPushToTalk("finish-input");
+        } else if (whisperTranscriber != null && whisperTranscriber.isRecording()) {
+            whisperTranscriber.stopAndTranscribe(prefs.getOfflineModelId(), resolveWhisperLanguageCode());
         } else if (geminiTranscriber != null && geminiTranscriber.isRecording()) {
             geminiTranscriber.stopAndTranscribe(
                     prefs.getGeminiApiKey(),
@@ -384,6 +389,9 @@ public class VaaniInputMethodService extends InputMethodService {
             } catch (RuntimeException ignored) {
             }
         }
+        if (whisperTranscriber != null) {
+            whisperTranscriber.release();
+        }
         if (geminiTranscriber != null) {
             geminiTranscriber.cancel();
         }
@@ -397,6 +405,24 @@ public class VaaniInputMethodService extends InputMethodService {
         super.onDestroy();
     }
 
+    private boolean isOfflineWhisperReady() {
+        return prefs != null && prefs.isUseOfflineModel()
+                && whisperTranscriber != null
+                && OfflineModelManager.resolveActiveModelId(this, prefs.getOfflineModelId()) != null;
+    }
+
+    private String resolveWhisperLanguageCode() {
+        if (prefs == null) return "";
+        String vl = prefs.getVoiceLanguageMode();
+        if (VoiceLocaleResolver.MODE_AUTO.equalsIgnoreCase(vl) || vl.isEmpty()) {
+            return "";
+        }
+        LanguageProfile lp = LanguageProfile.getById(vl);
+        String loc = lp != null && lp.voiceLocale != null ? lp.voiceLocale : vl;
+        int dash = loc.indexOf('-');
+        return dash > 0 ? loc.substring(0, dash).toLowerCase(java.util.Locale.ROOT) : loc.toLowerCase(java.util.Locale.ROOT);
+    }
+
     private boolean isAiVoiceReady() {
         return prefs != null && prefs.isAiVoiceEnabled()
                 && !prefs.getGeminiApiKey().isEmpty()
@@ -405,6 +431,7 @@ public class VaaniInputMethodService extends InputMethodService {
 
     private boolean isAnyVoiceActive() {
         return (voiceController != null && voiceController.isListening())
+                || (whisperTranscriber != null && (whisperTranscriber.isRecording() || whisperTranscriber.isBusy()))
                 || (geminiTranscriber != null && (geminiTranscriber.isRecording() || geminiTranscriber.isBusy()));
     }
 
@@ -1984,6 +2011,11 @@ public class VaaniInputMethodService extends InputMethodService {
             if (pushToTalkActive) {
                 return true;
             }
+            if (whisperTranscriber != null && whisperTranscriber.isRecording()) {
+                whisperTranscriber.stopAndTranscribe(prefs.getOfflineModelId(), resolveWhisperLanguageCode());
+                updateMicButtonOnly();
+                return true;
+            }
             if (geminiTranscriber != null && geminiTranscriber.isRecording()) {
                 geminiTranscriber.stopAndTranscribe(
                         prefs.getGeminiApiKey(),
@@ -2023,7 +2055,22 @@ public class VaaniInputMethodService extends InputMethodService {
         pushToTalkActive = true;
         pttAwaitingReleaseFlush = false;
         pttStartMs = System.currentTimeMillis();
+        if (isOfflineWhisperReady()) {
+            whisperActiveForPtt = true;
+            geminiActiveForPtt = false;
+            startVoiceIfAllowed();
+            if (whisperTranscriber.isRecording()) {
+                VaaniLogger.voice("PTT_START", "src=" + sourceTag + " engine=whisper");
+                updateMicButtonOnly();
+                updateVoicePanelVisualState(true, "Offline Whisper Hold & speak — release to insert");
+                return;
+            }
+            whisperActiveForPtt = false;
+            pushToTalkActive = false;
+            return;
+        }
         if (isAiVoiceReady()) {
+            whisperActiveForPtt = false;
             geminiActiveForPtt = true;
             startVoiceIfAllowed();
             if (geminiTranscriber.isRecording()) {
@@ -2036,6 +2083,7 @@ public class VaaniInputMethodService extends InputMethodService {
             pushToTalkActive = false;
             return;
         }
+        whisperActiveForPtt = false;
         geminiActiveForPtt = false;
         voiceController.setPushToTalkMode(true);
         startVoiceIfAllowed();
@@ -2055,16 +2103,28 @@ public class VaaniInputMethodService extends InputMethodService {
     private void stopPushToTalk(String reason) {
         if (!pushToTalkActive) return;
         long heldMs = Math.max(0L, System.currentTimeMillis() - pttStartMs);
+        boolean wasWhisper = whisperActiveForPtt;
         boolean wasGemini = geminiActiveForPtt;
         boolean wasSeg = voiceController.isSegmentedActive();
         pushToTalkActive = false;
         pttAwaitingReleaseFlush = true;
         lastPttReleaseMs = System.currentTimeMillis();
         handler.removeCallbacks(pendingFlushRunnable);
-        VaaniLogger.voice("PTT_RELEASE", "reason=" + reason + " heldMs=" + heldMs + " seg=" + wasSeg + " gemini=" + wasGemini);
+        VaaniLogger.voice("PTT_RELEASE", "reason=" + reason + " heldMs=" + heldMs
+                + " seg=" + wasSeg + " whisper=" + wasWhisper + " gemini=" + wasGemini);
         feedback.vibrateMicStop(prefs.isHapticEnabled());
         feedback.playMicStopCue(prefs.isSoundCuesEnabled());
+        if (wasWhisper && whisperTranscriber != null && whisperTranscriber.isRecording()) {
+            whisperActiveForPtt = false;
+            geminiActiveForPtt = false;
+            updateVoicePanelVisualState(false, "Offline Whisper transcribing…");
+            setToolbarVoiceStatus("⏳ Offline Whisper…", false);
+            updateMicButtonOnly();
+            whisperTranscriber.stopAndTranscribe(prefs.getOfflineModelId(), resolveWhisperLanguageCode());
+            return;
+        }
         if (wasGemini && geminiTranscriber != null && geminiTranscriber.isRecording()) {
+            whisperActiveForPtt = false;
             geminiActiveForPtt = false;
             updateVoicePanelVisualState(false, "AI transcribing…");
             setToolbarVoiceStatus("⏳ AI transcribing…", false);
@@ -2076,6 +2136,7 @@ public class VaaniInputMethodService extends InputMethodService {
                     prefs.isUsePurnaViram());
             return;
         }
+        whisperActiveForPtt = false;
         geminiActiveForPtt = false;
         if (voiceController.isListening()) {
             updateVoicePanelVisualState(false, "Finishing & inserting text…");
@@ -2094,7 +2155,12 @@ public class VaaniInputMethodService extends InputMethodService {
             announceSmart("Voice typing is turned off in settings.");
             return;
         }
-        if (geminiTranscriber != null && geminiTranscriber.isRecording()) {
+        if (whisperTranscriber != null && whisperTranscriber.isRecording()) {
+            feedback.vibrateMicStop(prefs.isHapticEnabled());
+            feedback.playMicStopCue(prefs.isSoundCuesEnabled());
+            setToolbarVoiceStatus("⏳ Offline Whisper…", false);
+            whisperTranscriber.stopAndTranscribe(prefs.getOfflineModelId(), resolveWhisperLanguageCode());
+        } else if (geminiTranscriber != null && geminiTranscriber.isRecording()) {
             feedback.vibrateMicStop(prefs.isHapticEnabled());
             feedback.playMicStopCue(prefs.isSoundCuesEnabled());
             setToolbarVoiceStatus("⏳ AI transcribing…", false);
@@ -2128,7 +2194,12 @@ public class VaaniInputMethodService extends InputMethodService {
         }
         voicePanelVisible = false;
         syncPanelVisibility();
-        if (geminiTranscriber != null && geminiTranscriber.isRecording()) {
+        if (whisperTranscriber != null && whisperTranscriber.isRecording()) {
+            feedback.vibrateMicStop(prefs.isHapticEnabled());
+            feedback.playMicStopCue(prefs.isSoundCuesEnabled());
+            setToolbarVoiceStatus("⏳ Offline Whisper…", false);
+            whisperTranscriber.stopAndTranscribe(prefs.getOfflineModelId(), resolveWhisperLanguageCode());
+        } else if (geminiTranscriber != null && geminiTranscriber.isRecording()) {
             feedback.vibrateMicStop(prefs.isHapticEnabled());
             feedback.playMicStopCue(prefs.isSoundCuesEnabled());
             setToolbarVoiceStatus("⏳ AI transcribing…", false);
@@ -2163,6 +2234,19 @@ public class VaaniInputMethodService extends InputMethodService {
             voicePopupBtn.setTextColor(palette.specialKeyText);
         }
         syncVoiceConfig();
+        if (isOfflineWhisperReady()) {
+            boolean wStarted = whisperTranscriber.start(prefs.getOfflineModelId(), resolveWhisperLanguageCode());
+            if (wStarted) {
+                feedback.vibrateMicStart(prefs.isHapticEnabled());
+                feedback.playMicStartCue(prefs.isSoundCuesEnabled());
+                lastPartialText = "";
+                setToolbarVoiceStatus(pushToTalkActive ? "🎙 Hold & speak (Offline)…" : "Offline Listening…", false);
+                if (voicePreviewText != null) {
+                    voicePreviewText.setText("Offline Listening…");
+                }
+                return;
+            }
+        }
         if (isAiVoiceReady()) {
             boolean aiStarted = geminiTranscriber.start(
                     prefs.getGeminiApiKey(),
@@ -3071,6 +3155,88 @@ public class VaaniInputMethodService extends InputMethodService {
             pushToTalkActive = false;
             pttAwaitingReleaseFlush = false;
             geminiActiveForPtt = false;
+            clearComposingPreview();
+            updateVoicePanelVisualState(false, "Microphone permission required. Opening VaaniKey setup…");
+            updateMicButtonOnly();
+            announceSmart("Microphone permission is required for voice typing. Opening setup.");
+            openCompanionApp();
+        }
+    }
+
+    private final class WhisperListenerImpl implements LocalWhisperTranscriber.Listener {
+
+        @Override
+        public void onStateChanged(boolean recording, boolean transcribing, String status) {
+            if (recording) {
+                setToolbarVoiceStatus(pushToTalkActive ? "🎙 Hold & speak (Offline)…" : "Offline Listening…", false);
+            } else if (transcribing) {
+                setToolbarVoiceStatus("⏳ Offline Whisper…", false);
+            } else {
+                pushToTalkActive = false;
+                pttAwaitingReleaseFlush = false;
+                whisperActiveForPtt = false;
+                clearComposingPreview();
+                if (!toolbarPopupFallbackReady) {
+                    setToolbarVoiceStatus(null, false);
+                }
+            }
+            updateVoicePanelVisualState(recording, status);
+            updateMicButtonOnly();
+        }
+
+        @Override
+        public void onRmsChanged(float normalizedLevel) {
+            if (voiceLevelBar != null) {
+                voiceLevelBar.setProgress(Math.round(normalizedLevel * 100f));
+            }
+        }
+
+        @Override
+        public void onTranscriptionResult(String text) {
+            if (text == null || text.trim().isEmpty()) {
+                return;
+            }
+            pttAwaitingReleaseFlush = false;
+            whisperActiveForPtt = false;
+            String finalFormatted = prefs.isRamblerMode()
+                    ? ScriptSeparatorEngine.cleanRamblerFillers(text)
+                    : text;
+            VaaniLogger.voice("WHISPER_RESULT", VaaniLogger.describeText(finalFormatted, isPasswordField));
+            handleFinalVoiceResult(finalFormatted, text, true, false);
+            flushPendingSentence("whisper-result");
+        }
+
+        @Override
+        public void onError(String message, boolean fallbackToSystem) {
+            VaaniLogger.error("WHISPER_VOICE_ERR", "fallback=" + fallbackToSystem + " msg=" + message);
+            pushToTalkActive = false;
+            pttAwaitingReleaseFlush = false;
+            whisperActiveForPtt = false;
+            clearComposingPreview();
+            if (fallbackToSystem && voiceController != null) {
+                announceSmart(message + " Using built-in voice.");
+                voiceController.setPushToTalkMode(false);
+                syncVoiceConfig();
+                boolean started = voiceController.start();
+                if (started) {
+                    setToolbarVoiceStatus("Listening…", false);
+                }
+            } else {
+                feedback.vibrateError(prefs.isHapticEnabled());
+                feedback.playErrorCue(prefs.isSoundCuesEnabled());
+                updateVoicePanelVisualState(false, message);
+                setToolbarVoiceStatus(null, false);
+                announceSmart(message);
+            }
+            updateMicButtonOnly();
+        }
+
+        @Override
+        public void onPermissionMissing() {
+            VaaniLogger.error("WHISPER_VOICE_PERM", "Microphone permission missing; opening setup");
+            pushToTalkActive = false;
+            pttAwaitingReleaseFlush = false;
+            whisperActiveForPtt = false;
             clearComposingPreview();
             updateVoicePanelVisualState(false, "Microphone permission required. Opening VaaniKey setup…");
             updateMicButtonOnly();

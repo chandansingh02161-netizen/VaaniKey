@@ -65,7 +65,19 @@ jobs:
           TAG_NAME="${{ github.event.inputs.tag || github.ref_name }}"
           OUT_APK="VaaniKey-${TAG_NAME}.apk"
 
-          mkdir -p build-ci/gen build-ci/obj build-ci/dex
+          mkdir -p build-ci/gen build-ci/obj build-ci/dex build-deps
+          curl -fsSL -o build-deps/sherpa-onnx-2.0.4.aar "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+          SDK_KOTLIN="$(find "${SDK_DIR}/cmdline-tools" -name 'kotlin-stdlib-*.jar' ! -name '*-common-*' ! -name '*-jdk*' 2>/dev/null | head -n 1 || true)"
+          if [ -n "${SDK_KOTLIN}" ] && [ -f "${SDK_KOTLIN}" ]; then
+            cp "${SDK_KOTLIN}" build-deps/kotlin-stdlib.jar
+          else
+            curl -fsSL -o build-deps/kotlin-compiler.zip "https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip"
+            unzip -ojq build-deps/kotlin-compiler.zip "kotlinc/lib/kotlin-stdlib.jar" -d build-deps
+            rm -f build-deps/kotlin-compiler.zip
+          fi
+          unzip -oq build-deps/sherpa-onnx-2.0.4.aar classes.jar "jni/arm64-v8a/libsherpa-onnx-jni.so" "jni/armeabi-v7a/libsherpa-onnx-jni.so" -d build-deps
+          mv build-deps/jni build-deps/lib
+
           "${BUILD_TOOLS}/aapt2" compile --dir app/src/main/res -o build-ci/compiled_res.zip
           "${BUILD_TOOLS}/aapt2" link \
             -o build-ci/unsigned.apk \
@@ -74,17 +86,18 @@ jobs:
             --java build-ci/gen \
             --min-sdk-version 24 \
             --target-sdk-version 35 \
-            --version-code 22 \
+            --version-code 23 \
             --version-name "${TAG_NAME#v}" \
             --auto-add-overlay \
             build-ci/compiled_res.zip
 
           find app/src/main/java build-ci/gen -name '*.java' > build-ci/sources.txt
-          javac --release 17 -encoding UTF-8 -classpath "${PLATFORM_JAR}" -d build-ci/obj @build-ci/sources.txt
+          javac --release 17 -encoding UTF-8 -classpath "${PLATFORM_JAR}:build-deps/classes.jar:build-deps/kotlin-stdlib.jar" -d build-ci/obj @build-ci/sources.txt
 
           find build-ci/obj -name '*.class' > build-ci/classes.txt
-          "${BUILD_TOOLS}/d8" --release --min-api 24 --lib "${PLATFORM_JAR}" --output build-ci/dex @build-ci/classes.txt
+          "${BUILD_TOOLS}/d8" --release --min-api 24 --lib "${PLATFORM_JAR}" --output build-ci/dex @build-ci/classes.txt build-deps/classes.jar build-deps/kotlin-stdlib.jar
           (cd build-ci/dex && zip -qj ../unsigned.apk classes*.dex)
+          (cd build-deps && zip -qr ../build-ci/unsigned.apk lib)
           "${BUILD_TOOLS}/zipalign" -f -p 4 build-ci/unsigned.apk build-ci/aligned.apk
 
           if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASS:-}" ]; then

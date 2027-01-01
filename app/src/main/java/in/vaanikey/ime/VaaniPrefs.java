@@ -325,6 +325,24 @@ public final class VaaniPrefs {
         prefs.edit().putString("gemini_api_key", key != null ? key.trim() : "").apply();
     }
 
+    public boolean isUseOfflineModel() {
+        return prefs.getBoolean("use_offline_model", true);
+    }
+
+    public void setUseOfflineModel(boolean value) {
+        prefs.edit().putBoolean("use_offline_model", value).apply();
+    }
+
+    public String getOfflineModelId() {
+        String v = prefs.getString("offline_model_id", "whisper-base");
+        return (v != null && !v.trim().isEmpty()) ? v.trim() : "whisper-base";
+    }
+
+    public void setOfflineModelId(String modelId) {
+        String safe = (modelId != null && !modelId.trim().isEmpty()) ? modelId.trim() : "whisper-base";
+        prefs.edit().putString("offline_model_id", safe).apply();
+    }
+
     public String getSpeechEngineComponent() {
         return prefs.getString(KEY_SPEECH_ENGINE, "");
     }

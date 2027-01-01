@@ -665,6 +665,36 @@ public class SettingsCategoryActivity extends Activity {
         aiCard.addView(keyRow);
         body.addView(aiCard, SettingsUi.cardMargins(this));
 
+        // Group 1b: 100% Free Offline Open-Source Model (Sherpa-ONNX + Whisper, Zero Quota)
+        body.addView(SettingsUi.groupHeader(this, "Offline open-source model (No API limit)"));
+        LinearLayout offlineCard = SettingsUi.groupCard(this);
+        offlineCard.addView(SettingsUi.switchRow(this,
+                "Use offline Whisper model when downloaded",
+                "100% free, unlimited on-device multilingual voice typing (no API key or quota)",
+                prefs.isUseOfflineModel(),
+                prefs::setUseOfflineModel));
+        offlineCard.addView(SettingsUi.divider(this));
+
+        LinearLayout modelRow = new LinearLayout(this);
+        modelRow.setOrientation(LinearLayout.VERTICAL);
+        modelRow.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 12), SettingsUi.dp(this, 18), SettingsUi.dp(this, 12));
+
+        TextView modelStatus = new TextView(this);
+        String activeModelId = OfflineModelManager.resolveActiveModelId(this, prefs.getOfflineModelId());
+        modelStatus.setText(activeModelId != null
+                ? ("Installed: " + OfflineModelManager.findSpec(activeModelId).displayName)
+                : "No offline model downloaded yet (tap below to download)");
+        modelStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        modelStatus.setTextColor(t.textPrimary);
+        modelStatus.setPadding(0, 0, 0, SettingsUi.dp(this, 8));
+        modelRow.addView(modelStatus);
+
+        modelRow.addView(SettingsUi.secondaryButton(this,
+                activeModelId != null ? "Manage / Switch Offline Models" : "Download Free Offline Whisper Model",
+                v -> showOfflineModelsDialog(modelStatus)));
+        offlineCard.addView(modelRow);
+        body.addView(offlineCard, SettingsUi.cardMargins(this));
+
         // Group 2: Voice options (clean Pixel Gboard toggles)
         body.addView(SettingsUi.groupHeader(this, "Voice options"));
         LinearLayout inputCard = SettingsUi.groupCard(this);
@@ -1328,6 +1358,95 @@ public class SettingsCategoryActivity extends Activity {
                     Toast.makeText(this, "Gemini API key cleared", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showOfflineModelsDialog(TextView modelStatus) {
+        List<OfflineModelManager.ModelSpec> catalog = OfflineModelManager.getCatalog();
+        String[] labels = new String[catalog.size()];
+        int checked = 0;
+        String current = prefs.getOfflineModelId();
+        for (int i = 0; i < catalog.size(); i++) {
+            OfflineModelManager.ModelSpec spec = catalog.get(i);
+            boolean installed = OfflineModelManager.isModelInstalled(this, spec.id);
+            labels[i] = spec.displayName + (installed ? "  [Installed ✓]" : "");
+            if (spec.id.equals(current)) {
+                checked = i;
+            }
+        }
+        final int[] selectedIdx = {checked};
+        new AlertDialog.Builder(this)
+                .setTitle("Offline Open-Source Voice Models")
+                .setSingleChoiceItems(labels, checked, (d, which) -> selectedIdx[0] = which)
+                .setPositiveButton("Download / Use", (d, w) -> {
+                    OfflineModelManager.ModelSpec chosen = catalog.get(selectedIdx[0]);
+                    prefs.setOfflineModelId(chosen.id);
+                    prefs.setUseOfflineModel(true);
+                    if (OfflineModelManager.isModelInstalled(this, chosen.id)) {
+                        modelStatus.setText("Installed: " + chosen.displayName);
+                        Toast.makeText(this, "Selected " + chosen.displayName, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    android.widget.ProgressBar bar = new android.widget.ProgressBar(
+                            this, null, android.R.attr.progressBarStyleHorizontal);
+                    bar.setMax(100);
+                    bar.setProgress(0);
+                    TextView msg = new TextView(this);
+                    msg.setText("Starting download…");
+                    msg.setPadding(0, 0, 0, SettingsUi.dp(this, 8));
+                    LinearLayout box = new LinearLayout(this);
+                    box.setOrientation(LinearLayout.VERTICAL);
+                    int p = SettingsUi.dp(this, 20);
+                    box.setPadding(p, SettingsUi.dp(this, 12), p, SettingsUi.dp(this, 8));
+                    box.addView(msg);
+                    box.addView(bar);
+
+                    AlertDialog progDlg = new AlertDialog.Builder(this)
+                            .setTitle("Downloading " + chosen.id)
+                            .setView(box)
+                            .setCancelable(false)
+                            .setNegativeButton("Cancel", (dd, ww) -> OfflineModelManager.cancelDownload())
+                            .create();
+                    progDlg.show();
+
+                    OfflineModelManager.downloadModelAsync(this, chosen.id, new OfflineModelManager.ProgressListener() {
+                        @Override
+                        public void onProgress(String stage, int percent) {
+                            runOnUiThread(() -> {
+                                msg.setText(stage + " (" + percent + "%)");
+                                bar.setProgress(percent);
+                            });
+                        }
+
+                        @Override
+                        public void onComplete(String modelId) {
+                            runOnUiThread(() -> {
+                                if (progDlg.isShowing()) progDlg.dismiss();
+                                modelStatus.setText("Installed: " + chosen.displayName);
+                                Toast.makeText(SettingsCategoryActivity.this,
+                                        "Offline model ready! No API limit.", Toast.LENGTH_LONG).show();
+                            });
+                        }
+
+                        @Override
+                        public void onError(String message) {
+                            runOnUiThread(() -> {
+                                if (progDlg.isShowing()) progDlg.dismiss();
+                                Toast.makeText(SettingsCategoryActivity.this, message, Toast.LENGTH_LONG).show();
+                            });
+                        }
+                    });
+                })
+                .setNeutralButton("Delete Selected", (d, w) -> {
+                    OfflineModelManager.ModelSpec chosen = catalog.get(selectedIdx[0]);
+                    OfflineModelManager.deleteModel(this, chosen.id);
+                    String active = OfflineModelManager.resolveActiveModelId(this, prefs.getOfflineModelId());
+                    modelStatus.setText(active != null
+                            ? ("Installed: " + OfflineModelManager.findSpec(active).displayName)
+                            : "No offline model downloaded yet (tap below to download)");
+                    Toast.makeText(this, "Deleted " + chosen.id, Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Close", null)
                 .show();
     }
 }
