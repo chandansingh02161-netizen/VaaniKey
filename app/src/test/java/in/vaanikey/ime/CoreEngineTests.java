@@ -690,6 +690,23 @@ public final class CoreEngineTests {
         assertTrue("EN kb mixed output contains voice input", mixedFromEnKb.text.contains("voice input"));
         assertTrue("EN kb mixed output ends with purna viram ।", mixedFromEnKb.text.endsWith("।"));
 
+        // 6b. Real v1.6.1 log regressions (अलसो/इंप्रूव/इस/और नॉट)
+        VoiceCommandProcessor.Result logCase1 = VoiceCommandProcessor.processUtterance(
+                "बाकी मुझे की हिंदी में तो सही ही लिखा जाएगा एंड अलसो राइटिंग इस इंप्रूव इन इंग्लिश बाकी देखते हैं कैसे क्या होता है",
+                "en-us", ScriptSeparatorEngine.ScriptMode.MIXED,
+                false, true, true, true, true, true, new HashMap<>());
+        assertEquals("v1.6.1 log mixed English clause",
+                "बाकी मुझे की हिंदी में तो सही ही लिखा जाएगा and also writing is improve in English बाकी देखते हैं कैसे क्या होता है।",
+                logCase1.text);
+
+        VoiceCommandProcessor.Result logCase2 = VoiceCommandProcessor.processUtterance(
+                "चलो अब देखते है इट विल वर्क और नॉट",
+                "en", ScriptSeparatorEngine.ScriptMode.MIXED,
+                false, true, true, true, true, true, new HashMap<>());
+        assertEquals("v1.6.1 log 'it will work or not'",
+                "चलो अब देखते है it will work or not",
+                logCase2.text);
+
         // 7. findIdByLocale maps BCP-47 detected tags back cleanly
         assertEquals("hi-IN -> hi", "hi", LanguageProfile.findIdByLocale("hi-IN"));
         assertEquals("en-US -> en-us", "en-us", LanguageProfile.findIdByLocale("en-US"));

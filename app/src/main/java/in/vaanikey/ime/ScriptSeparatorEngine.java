@@ -737,6 +737,15 @@ public final class ScriptSeparatorEngine {
         addDeva("आइडिया", "idea");
         addDeva("इम्पोर्ट", "import");
         addDeva("इम्प्रूव", "improve");
+        addDeva("इंप्रूव", "improve");
+        addDeva("इम्प्रूव्ड", "improved");
+        addDeva("इंप्रूव्ड", "improved");
+        addDeva("इम्प्रूविंग", "improving");
+        addDeva("इंप्रूविंग", "improving");
+        addDeva("इम्प्रूवमेंट", "improvement");
+        addDeva("इंप्रूवमेंट", "improvement");
+        addDeva("आल्सो", "also");
+        addDeva("अलसो", "also");
         addDeva("इनबॉक्स", "inbox");
         addDeva("इन्फॉर्मेशन", "information");
         addDeva("इंफॉर्मेशन", "information");
@@ -1676,8 +1685,10 @@ public final class ScriptSeparatorEngine {
                     continue;
                 }
 
-                // "ओर" + "नो" / "यस ओर नो" edge case before strict sandwich check
-                if ("ओर".equals(orig) && prevEn && ("नो".equals(nextOrig) || "no".equals(next))) {
+                // "ओर" / "और" + "नो" / "नॉट" / "नोट" -> "or" in English clause context (e.g. "work or not", "yes or no")
+                if (("ओर".equals(orig) || "और".equals(orig)) && prevEn
+                        && ("नो".equals(nextOrig) || "no".equals(next)
+                        || "नॉट".equals(nextOrig) || "नोट".equals(nextOrig) || "not".equals(next))) {
                     resolvedArr[i] = "or";
                     continue;
                 }
@@ -1685,6 +1696,18 @@ public final class ScriptSeparatorEngine {
                         || "with".equals(prev) || "for".equals(prev) || "have".equals(prev) || "has".equals(prev)
                         || "means".equals(prev) || "mean".equals(prev) || "got".equals(prev) || "if".equals(prev))) {
                     resolvedArr[i] = "no";
+                    continue;
+                }
+                if ("नॉट".equals(orig) && (prevEn || nextEn)) {
+                    resolvedArr[i] = "not";
+                    continue;
+                }
+                if ("नोट".equals(orig) && prevEn && ("or".equals(prev) || "is".equals(prev) || "are".equals(prev)
+                        || "was".equals(prev) || "were".equals(prev) || "will".equals(prev) || "would".equals(prev)
+                        || "can".equals(prev) || "could".equals(prev) || "do".equals(prev) || "does".equals(prev)
+                        || "did".equals(prev) || "have".equals(prev) || "has".equals(prev) || "had".equals(prev)
+                        || "why".equals(prev) || "if".equals(prev))) {
+                    resolvedArr[i] = "not";
                     continue;
                 }
 
@@ -1700,7 +1723,7 @@ public final class ScriptSeparatorEngine {
                         resolvedArr[i] = "a";
                     } else if ("बाय".equals(orig)) {
                         resolvedArr[i] = "by";
-                    } else if ("इज़".equals(orig) || "इज".equals(orig)) {
+                    } else if ("इज़".equals(orig) || "इज".equals(orig) || "इस".equals(orig)) {
                         resolvedArr[i] = "is";
                     } else if ("आर".equals(orig)) {
                         resolvedArr[i] = "are";
