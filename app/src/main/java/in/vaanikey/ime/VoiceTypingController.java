@@ -931,18 +931,22 @@ public final class VoiceTypingController {
                     true);
         }
 
-        // Android 13+ (API 33): Lightweight biasing strings for common Hinglish/tech terms
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && activeLocale.startsWith("hi")) {
+        // Android 13+ (API 33): Lightweight biasing strings for common Indic-English/tech terms
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && (activeLocale.startsWith("hi") || activeLocale.startsWith("gu") || activeLocale.startsWith("mr"))) {
             intent.putStringArrayListExtra(
                     RecognizerIntent.EXTRA_BIASING_STRINGS,
                     new ArrayList<>(Arrays.asList(
                             "VaaniKey", "Android", "WhatsApp", "YouTube", "Google", "TalkBack",
-                            "clarity", "previous", "perfection", "text input", "voice typing",
-                            "keyboard", "settings", "options", "features", "languages",
-                            "sentence", "sentences", "paragraph", "accuracy", "message",
-                            "update", "release", "build", "log", "logs", "screen",
-                            "button", "space", "backspace", "enter", "Hindi", "English",
-                            "Gujarati", "Marathi", "Gboard", "Gemini")));
+                            "priority", "accurate", "accuracy", "content", "separation", "mix", "mixed",
+                            "example", "achieve", "intelligence", "motive", "use", "implement",
+                            "clarity", "previous", "perfection", "text input", "voice typing", "voice input",
+                            "keyboard", "settings", "options", "features", "languages", "language",
+                            "sentence", "sentences", "paragraph", "message", "function", "structure",
+                            "design", "process", "logic", "model", "quota", "limit", "free tier",
+                            "open source", "Rambler", "Standard", "Whisper", "Gemini", "Gboard",
+                            "update", "release", "build", "log", "logs", "screen", "button",
+                            "space", "backspace", "enter", "Hindi", "English", "Gujarati", "Marathi")));
         }
 
         // Android 14+ (API 34): Automatic language detection & switch across enabled locales.

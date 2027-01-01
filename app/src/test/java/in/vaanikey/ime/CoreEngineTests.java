@@ -813,6 +813,24 @@ public final class CoreEngineTests {
                 "um I I want to type धीरे धीरे और uh उम्म clarity के साथ");
         assertEquals("Rambler cleanup keeps real words & Indic reduplication",
                 "I want to type धीरे धीरे और clarity के साथ", cleaned);
+
+        // 5. Real-world mixed-script content separation (Hindi-English & Gujarati-English)
+        String hiMixed = ScriptSeparatorEngine.process(
+                "हमारी प्रायोरिटी यह है कि मिक्स लैंग्वेजेस में कंटेंट सेपरेशन के साथ एक्यूरेट तरीके से वॉइस टाइपिंग हो",
+                "hi", ScriptSeparatorEngine.ScriptMode.MIXED, emptyDict, true, false);
+        assertTrue("Hindi-English mixed separation: " + hiMixed,
+                hiMixed.contains("priority") && hiMixed.contains("mix")
+                        && hiMixed.contains("languages") && hiMixed.contains("content")
+                        && hiMixed.contains("separation") && hiMixed.contains("accurate")
+                        && hiMixed.contains("voice typing") && hiMixed.contains("हमारी"));
+
+        String guMixed = ScriptSeparatorEngine.process(
+                "અમારી પ્રાઇઓરિટી મિક્સ કન્ટેન્ટ સેપરેશન સાથે એક્યુરેટ વોઇસ ટાઇપિંગ છે",
+                "gu", ScriptSeparatorEngine.ScriptMode.MIXED, emptyDict, false, false);
+        assertTrue("Gujarati-English mixed separation: " + guMixed,
+                guMixed.contains("priority") && guMixed.contains("mix")
+                        && guMixed.contains("content") && guMixed.contains("separation")
+                        && guMixed.contains("accurate") && guMixed.contains("અમારી"));
     }
 
     private static void checkCmd(

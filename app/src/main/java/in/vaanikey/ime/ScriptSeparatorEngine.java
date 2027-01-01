@@ -1311,6 +1311,60 @@ public final class ScriptSeparatorEngine {
         addDeva("दीज", "these");
         addDeva("दीज़", "these");
         addDeva("दोज़", "those");
+
+        // High-frequency mixed-script conversational & tech English words
+        addDeva("प्रायोरिटी", "priority");
+        addDeva("प्राइऑरिटी", "priority");
+        addDeva("एक्यूरेट", "accurate");
+        addDeva("एक्युरेट", "accurate");
+        addDeva("एक्यूरेसी", "accuracy");
+        addDeva("एक्युरेसी", "accuracy");
+        addDeva("एक्साम्पल", "example");
+        addDeva("अचीव", "achieve");
+        addDeva("इंटेलिजेंस", "intelligence");
+        addDeva("इंटेलीजेंस", "intelligence");
+        addDeva("यूज", "use");
+        addDeva("यूज़", "use");
+        addDeva("बिल्ड", "build");
+        addDeva("मोटिव", "motive");
+        addDeva("इम्प्लीमेंट", "implement");
+        addDeva("इंप्लीमेंट", "implement");
+        addDeva("इम्प्लीमेंटेशन", "implementation");
+        addDeva("इंप्लीमेंटेशन", "implementation");
+        addDeva("रैम्बलर", "Rambler");
+        addDeva("रैंबलर", "Rambler");
+        addDeva("विस्पर", "Whisper");
+        addDeva("व्हिस्पर", "Whisper");
+        addDeva("शेरपा", "Sherpa");
+        addDeva("फंक्शन", "function");
+        addDeva("फंक्शंस", "functions");
+        addDeva("फंक्शनैलिटी", "functionality");
+        addDeva("स्ट्रक्चर", "structure");
+        addDeva("डिजाइन", "design");
+        addDeva("डिज़ाइन", "design");
+        addDeva("प्रोसेस", "process");
+        addDeva("प्रोसेसिंग", "processing");
+        addDeva("क्वोटा", "quota");
+        addDeva("लिमिट", "limit");
+        addDeva("लॉजिक", "logic");
+        addDeva("मॉडल", "model");
+        addDeva("मॉडल्स", "models");
+        addDeva("डिटेक्शन", "detection");
+        addDeva("कन्फर्म", "confirm");
+        addDeva("फीडबैक", "feedback");
+        addDeva("कंट्रोल", "control");
+        addDeva("परफेक्ट", "perfect");
+        addDeva("परफेक्शन", "perfection");
+        addDeva("स्पेशली", "specially");
+        addDeva("स्पेशियली", "specially");
+        addDeva("एक्चुअली", "actually");
+        addDeva("बेसिकली", "basically");
+        addDeva("डेफिनेटली", "definitely");
+        addDeva("प्रॉपर्ली", "properly");
+        addDeva("कंटीन्यूअस", "continuous");
+        addDeva("कंटिन्यूअस", "continuous");
+        addDeva("अवेलेबल", "available");
+        addDeva("रिक्वायर्ड", "required");
     }
 
     private static void addDeva(String deva, String english) {
