@@ -171,6 +171,18 @@ public final class VoiceTypingController {
     private boolean configuredOnce = false;
     private String activeLocale = "hi-IN";
     private int silenceTimeoutMs = 3500;
+    private String rerankLanguageId = "en-us";
+    private ScriptSeparatorEngine.ScriptMode rerankMode = ScriptSeparatorEngine.ScriptMode.MIXED;
+    private Map<String, String> rerankCustomDict = new HashMap<>();
+
+    public void setRerankContext(
+            String languageId,
+            ScriptSeparatorEngine.ScriptMode mode,
+            Map<String, String> customDictionary) {
+        this.rerankLanguageId = languageId != null ? languageId : "en-us";
+        this.rerankMode = mode != null ? mode : ScriptSeparatorEngine.ScriptMode.MIXED;
+        this.rerankCustomDict = customDictionary != null ? customDictionary : new HashMap<>();
+    }
 
     // Multi-tier fallback & partial rescue state
     private boolean useMinimalIntent = false;
@@ -923,7 +935,14 @@ public final class VoiceTypingController {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && activeLocale.startsWith("hi")) {
             intent.putStringArrayListExtra(
                     RecognizerIntent.EXTRA_BIASING_STRINGS,
-                    new ArrayList<>(Arrays.asList("VaaniKey", "Android", "WhatsApp", "YouTube", "Google", "TalkBack")));
+                    new ArrayList<>(Arrays.asList(
+                            "VaaniKey", "Android", "WhatsApp", "YouTube", "Google", "TalkBack",
+                            "clarity", "previous", "perfection", "text input", "voice typing",
+                            "keyboard", "settings", "options", "features", "languages",
+                            "sentence", "sentences", "paragraph", "accuracy", "message",
+                            "update", "release", "build", "log", "logs", "screen",
+                            "button", "space", "backspace", "enter", "Hindi", "English",
+                            "Gujarati", "Marathi", "Gboard", "Gemini")));
         }
 
         // Android 14+ (API 34): Automatic language detection & switch across enabled locales.
@@ -1550,7 +1569,14 @@ public final class VoiceTypingController {
 
             fastRestartForHold = false;
             if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
-                String top = matches.get(0);
+                String top = CandidateReranker.pickBest(
+                        matches, scores, rerankLanguageId, rerankMode, rerankCustomDict);
+                if (top.isEmpty()) {
+                    top = matches.get(0);
+                }
+                if (!top.equals(matches.get(0))) {
+                    VaaniLogger.voice("RERANK", attemptId + " picked candidate over #0");
+                }
                 String prevPartial = lastSessionPartial;
                 if (!prevPartial.isEmpty() && top.trim().length() + 3 <= prevPartial.trim().length()) {
                     VaaniLogger.error("TRUNCATED?", attemptId
@@ -1682,7 +1708,14 @@ public final class VoiceTypingController {
                     + " " + activeStats.summary()
                     + " candidates=" + VaaniLogger.describeCandidates(matches, scores, passwordMode));
             if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
-                String top = matches.get(0);
+                String top = CandidateReranker.pickBest(
+                        matches, scores, rerankLanguageId, rerankMode, rerankCustomDict);
+                if (top.isEmpty()) {
+                    top = matches.get(0);
+                }
+                if (!top.equals(matches.get(0))) {
+                    VaaniLogger.voice("RERANK_SEG", attemptId + " picked candidate over #0");
+                }
                 partialRescuedOrCommitted = true;
                 lastSessionPartial = "";
                 listener.onFinalResult(top, top);

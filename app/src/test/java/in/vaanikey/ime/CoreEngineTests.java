@@ -31,6 +31,7 @@ public final class CoreEngineTests {
         testAutoDetectVoiceAndScriptRouting();
         testDefaultAbcLayoutsAndEnglishVariants();
         testClipboardAndEmojiHelpers();
+        testVoiceAccuracyRerankerAndWavHelper();
 
         System.out.println("=================================");
         System.out.println("Tests passed: " + passed + ", failed: " + failed);
@@ -761,6 +762,57 @@ public final class CoreEngineTests {
         assertEquals("Recent emoji count", 2, recents.size());
         assertTrue("Emoji catalog categories non-empty", EmojiCatalog.getCategories().length >= 5);
         assertTrue("Emoji label non-empty", !EmojiCatalog.getLabel("🙏").isEmpty());
+    }
+
+    private static void testVoiceAccuracyRerankerAndWavHelper() {
+        // 1. Real-device log ASR misses fixed in ScriptSeparatorEngine
+        Map<String, String> emptyDict = new HashMap<>();
+        String clarityOut = ScriptSeparatorEngine.process(
+                "voice typing में क्लेरिटी चाहिए", "hi",
+                ScriptSeparatorEngine.ScriptMode.MIXED, emptyDict, false, false);
+        assertTrue("क्लेरिटी -> clarity: " + clarityOut, clarityOut.contains("clarity"));
+
+        String prevOut = ScriptSeparatorEngine.process(
+                "प्रीवियस word text input था", "hi",
+                ScriptSeparatorEngine.ScriptMode.MIXED, emptyDict, false, false);
+        assertTrue("प्रीवियस -> previous: " + prevOut, prevOut.contains("previous"));
+
+        String thanOut = ScriptSeparatorEngine.process(
+                "better थन before", "hi",
+                ScriptSeparatorEngine.ScriptMode.MIXED, emptyDict, false, false);
+        assertTrue("better थन -> better than: " + thanOut, thanOut.contains("better than"));
+
+        // 2. CandidateReranker prefers fuller/higher-scoring non-stuttering candidate
+        List<String> candidates = java.util.Arrays.asList(
+                "hello hello",
+                "hello world how are you");
+        float[] scores = new float[]{0.60f, 0.88f};
+        String best = CandidateReranker.pickBest(
+                candidates, scores, "en-us", ScriptSeparatorEngine.ScriptMode.MIXED, emptyDict);
+        assertEquals("Reranker picks fuller higher-confidence candidate",
+                "hello world how are you", best);
+
+        // 3. WavAudioHelper builds valid 44-byte RIFF/WAVE header + PCM payload
+        byte[] pcm = new byte[]{1, 2, 3, 4, 5, 6};
+        byte[] wav = WavAudioHelper.buildWavBytes(pcm, pcm.length);
+        assertEquals("WAV total length", 44 + pcm.length, wav.length);
+        assertEquals("RIFF R", (byte) 'R', wav[0]);
+        assertEquals("RIFF I", (byte) 'I', wav[1]);
+        assertEquals("RIFF F", (byte) 'F', wav[2]);
+        assertEquals("RIFF F2", (byte) 'F', wav[3]);
+        assertEquals("WAVE W", (byte) 'W', wav[8]);
+        assertEquals("WAVE A", (byte) 'A', wav[9]);
+        assertEquals("WAVE V", (byte) 'V', wav[10]);
+        assertEquals("WAVE E", (byte) 'E', wav[11]);
+
+        byte[] silent = new byte[64];
+        assertTrue("Silent PCM RMS is 0", WavAudioHelper.computeNormalizedRms(silent, silent.length) == 0f);
+
+        // 4. Pixel Rambler-style filler & stutter cleanup preserves Indic reduplication
+        String cleaned = ScriptSeparatorEngine.cleanRamblerFillers(
+                "um I I want to type धीरे धीरे और uh उम्म clarity के साथ");
+        assertEquals("Rambler cleanup keeps real words & Indic reduplication",
+                "I want to type धीरे धीरे और clarity के साथ", cleaned);
     }
 
     private static void checkCmd(

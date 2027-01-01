@@ -285,6 +285,46 @@ public final class VaaniPrefs {
         prefs.edit().putString("voice_language_mode", safe).apply();
     }
 
+    public static final String DICTATION_STANDARD = "standard";
+    public static final String DICTATION_RAMBLER = "rambler";
+
+    public String getDictationType() {
+        String v = prefs.getString("dictation_type", "");
+        if (DICTATION_RAMBLER.equals(v) || DICTATION_STANDARD.equals(v)) {
+            return v;
+        }
+        return isAiVoiceEnabled() ? DICTATION_RAMBLER : DICTATION_STANDARD;
+    }
+
+    public void setDictationType(String type) {
+        String safe = DICTATION_RAMBLER.equals(type) ? DICTATION_RAMBLER : DICTATION_STANDARD;
+        prefs.edit()
+                .putString("dictation_type", safe)
+                .putBoolean("ai_voice_enabled", DICTATION_RAMBLER.equals(safe))
+                .apply();
+    }
+
+    public boolean isRamblerMode() {
+        return DICTATION_RAMBLER.equals(getDictationType());
+    }
+
+    public boolean isAiVoiceEnabled() {
+        return prefs.getBoolean("ai_voice_enabled", false);
+    }
+
+    public void setAiVoiceEnabled(boolean value) {
+        setDictationType(value ? DICTATION_RAMBLER : DICTATION_STANDARD);
+    }
+
+    public String getGeminiApiKey() {
+        String v = prefs.getString("gemini_api_key", "");
+        return v != null ? v.trim() : "";
+    }
+
+    public void setGeminiApiKey(String key) {
+        prefs.edit().putString("gemini_api_key", key != null ? key.trim() : "").apply();
+    }
+
     public String getSpeechEngineComponent() {
         return prefs.getString(KEY_SPEECH_ENGINE, "");
     }

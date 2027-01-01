@@ -712,6 +712,62 @@ public class SettingsCategoryActivity extends Activity {
         voiceLangCard.addView(vlGroup);
         body.addView(voiceLangCard, SettingsUi.cardMargins(this));
 
+        // Group 1c: Pixel-style Dictation type (Standard vs Rambler) + Optional Gemini Key
+        body.addView(SettingsUi.groupHeader(this, "Dictation type (Pixel-style)"));
+        LinearLayout aiCard = SettingsUi.groupCard(this);
+
+        RadioGroup dtGroup = new RadioGroup(this);
+        dtGroup.setPadding(SettingsUi.dp(this, 12), SettingsUi.dp(this, 6), SettingsUi.dp(this, 12), SettingsUi.dp(this, 6));
+        RadioButton rbStandard = SettingsUi.radioRow(this,
+                "Standard — Word-for-word live voice typing with multi-script separation",
+                VaaniPrefs.DICTATION_STANDARD);
+        RadioButton rbRambler = SettingsUi.radioRow(this,
+                "Rambler (AI & Smart Cleanup) — Natural continuous speech: removes filler words, auto-punctuates, and separates Hindi / Gujarati / Marathi / English mid-sentence",
+                VaaniPrefs.DICTATION_RAMBLER);
+        dtGroup.addView(rbStandard);
+        dtGroup.addView(rbRambler);
+        if (prefs.isRamblerMode()) {
+            rbRambler.setChecked(true);
+        } else {
+            rbStandard.setChecked(true);
+        }
+        dtGroup.setOnCheckedChangeListener((g, id) -> {
+            RadioButton b = g.findViewById(id);
+            if (b != null && b.getTag() != null) {
+                prefs.setDictationType(b.getTag().toString());
+            }
+        });
+        aiCard.addView(dtGroup);
+        aiCard.addView(SettingsUi.divider(this));
+
+        LinearLayout keyRow = new LinearLayout(this);
+        keyRow.setOrientation(LinearLayout.VERTICAL);
+        keyRow.setPadding(SettingsUi.dp(this, 18), SettingsUi.dp(this, 12), SettingsUi.dp(this, 18), SettingsUi.dp(this, 12));
+
+        TextView keyStatus = new TextView(this);
+        boolean hasKey = !prefs.getGeminiApiKey().isEmpty();
+        keyStatus.setText(hasKey
+                ? "Gemini API key (for Cloud AI Rambler): Saved (••••" + prefs.getGeminiApiKey().substring(Math.max(0, prefs.getGeminiApiKey().length() - 4)) + ")"
+                : "Gemini API key: Not set (Rambler uses built-in voice + local filler cleanup)");
+        keyStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        keyStatus.setTextColor(t.textPrimary);
+        keyStatus.setPadding(0, 0, 0, SettingsUi.dp(this, 8));
+        keyRow.addView(keyStatus);
+
+        keyRow.addView(SettingsUi.secondaryButton(this,
+                hasKey ? "Update / Clear Gemini API Key" : "Set Gemini API Key (For Full Multi-Script AI)",
+                v -> showGeminiKeyDialog(keyStatus)));
+
+        TextView aiPrivacy = new TextView(this);
+        aiPrivacy.setText("Privacy: Audio is sent to Google Gemini only when Rambler is selected with a saved key and you tap/hold the mic. Your key stays on this device and is never logged.");
+        aiPrivacy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        aiPrivacy.setTextColor(t.textSecondary);
+        aiPrivacy.setPadding(0, SettingsUi.dp(this, 8), 0, 0);
+        keyRow.addView(aiPrivacy);
+
+        aiCard.addView(keyRow);
+        body.addView(aiCard, SettingsUi.cardMargins(this));
+
         // Group 2: Speech Engine & Diagnostics
         body.addView(SettingsUi.groupHeader(this, "Speech engine"));
         LinearLayout engCard = SettingsUi.contentCard(this);
@@ -1337,5 +1393,45 @@ public class SettingsCategoryActivity extends Activity {
         } catch (RuntimeException e) {
             Toast.makeText(activity, "Could not launch installer: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void showGeminiKeyDialog(TextView keyStatus) {
+        EditText input = new EditText(this);
+        input.setHint("AIza...");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setSingleLine(true);
+        String existing = prefs.getGeminiApiKey();
+        if (!existing.isEmpty()) {
+            input.setText(existing);
+            input.setSelection(existing.length());
+        }
+        int pad = SettingsUi.dp(this, 20);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(pad, SettingsUi.dp(this, 10), pad, 0);
+        box.addView(input);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Gemini API Key")
+                .setMessage("Paste your Google AI Studio Gemini API key. It is stored only on this device.")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    String val = input.getText() != null ? input.getText().toString().trim() : "";
+                    prefs.setGeminiApiKey(val);
+                    if (val.isEmpty()) {
+                        keyStatus.setText("Gemini API key: Not set (free built-in voice is active)");
+                    } else {
+                        String tail = val.substring(Math.max(0, val.length() - 4));
+                        keyStatus.setText("Gemini API key: Saved on device (••••" + tail + ")");
+                    }
+                    Toast.makeText(this, val.isEmpty() ? "Gemini API key cleared" : "Gemini API key saved", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Clear", (d, w) -> {
+                    prefs.setGeminiApiKey("");
+                    keyStatus.setText("Gemini API key: Not set (free built-in voice is active)");
+                    Toast.makeText(this, "Gemini API key cleared", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 }

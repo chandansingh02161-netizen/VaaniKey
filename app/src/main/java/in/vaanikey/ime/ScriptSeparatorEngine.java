@@ -746,6 +746,18 @@ public final class ScriptSeparatorEngine {
         addDeva("इंप्रूवमेंट", "improvement");
         addDeva("आल्सो", "also");
         addDeva("अलसो", "also");
+        addDeva("क्लेरिटी", "clarity");
+        addDeva("क्लैरिटी", "clarity");
+        addDeva("प्रीवियस", "previous");
+        addDeva("प्रिवियस", "previous");
+        addDeva("परफेक्शन", "perfection");
+        addDeva("सेंटेंसेस", "sentences");
+        addDeva("फीचर्स", "features");
+        addDeva("ऑप्शंस", "options");
+        addDeva("लैंग्वेजेस", "languages");
+        addDeva("रिजल्ट्स", "results");
+        addDeva("लॉग्स", "logs");
+        addDeva("सेटिंग्स", "settings");
         addDeva("इनबॉक्स", "inbox");
         addDeva("इन्फॉर्मेशन", "information");
         addDeva("इंफॉर्मेशन", "information");
@@ -1710,6 +1722,16 @@ public final class ScriptSeparatorEngine {
                     resolvedArr[i] = "not";
                     continue;
                 }
+                if ("थन".equals(orig) && prevEn && ("better".equals(prev) || "more".equals(prev)
+                        || "less".equals(prev) || "greater".equals(prev) || "rather".equals(prev)
+                        || "other".equals(prev) || "faster".equals(prev) || "slower".equals(prev)
+                        || "higher".equals(prev) || "lower".equals(prev) || "easier".equals(prev)
+                        || "harder".equals(prev) || "older".equals(prev) || "newer".equals(prev)
+                        || "bigger".equals(prev) || "smaller".equals(prev) || "worse".equals(prev)
+                        || "sooner".equals(prev) || "earlier".equals(prev) || "later".equals(prev))) {
+                    resolvedArr[i] = "than";
+                    continue;
+                }
 
                 // Strict sandwich rule (BOTH neighbors must be English) so pure Hindi words are 100% safe!
                 if (prevEn && nextEn) {
@@ -1855,5 +1877,36 @@ public final class ScriptSeparatorEngine {
         sample.put("यूट्यूब", "YouTube");
         sample.put("वाईफाई", "Wi-Fi");
         return sample;
+    }
+
+    /**
+     * Pixel Rambler-style lightweight local cleanup for spoken filler hesitations
+     * and immediate English stutter duplicates, preserving Indic reduplications.
+     */
+    public static String cleanRamblerFillers(String text) {
+        if (text == null || text.trim().isEmpty()) return text != null ? text : "";
+        String[] tokens = text.trim().split("\\s+");
+        StringBuilder sb = new StringBuilder();
+        String prevNorm = "";
+        for (String tok : tokens) {
+            String bare = tok.replaceAll("^[\\p{Punct}]+|[\\p{Punct}]+$", "").toLowerCase(Locale.ROOT);
+            if (bare.equals("um") || bare.equals("umm") || bare.equals("uh") || bare.equals("uhh")
+                    || bare.equals("erm") || bare.equals("er")
+                    || bare.equals("उम्म") || bare.equals("आह") || bare.equals("અમ")) {
+                continue;
+            }
+            boolean isLatin = !bare.isEmpty() && bare.matches("[a-z]+");
+            if (isLatin && bare.equals(prevNorm)
+                    && (bare.equals("the") || bare.equals("i") || bare.equals("is")
+                        || bare.equals("to") || bare.equals("and") || bare.equals("a")
+                        || bare.equals("in") || bare.equals("of") || bare.equals("that")
+                        || bare.equals("it") || bare.equals("we") || bare.equals("you"))) {
+                continue;
+            }
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(tok);
+            prevNorm = bare;
+        }
+        return sb.toString().trim();
     }
 }
