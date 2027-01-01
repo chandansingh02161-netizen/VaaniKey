@@ -262,7 +262,7 @@ public class LogActivity extends Activity {
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             chip.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             chip.setStateListAnimator(null);
-            chip.setMinHeight(SettingsUi.dp(this, 42));
+            chip.setMinHeight(SettingsUi.dp(this, 48));
             chip.setPadding(SettingsUi.dp(this, 14), 0, SettingsUi.dp(this, 14), 0);
 
             boolean isErr = (cat == DiagnosticLogBuffer.Category.CRASH || cat == DiagnosticLogBuffer.Category.ERROR);
@@ -281,7 +281,7 @@ public class LogActivity extends Activity {
                 refreshView();
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, SettingsUi.dp(this, 40));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, SettingsUi.dp(this, 48));
             lp.setMargins(0, 0, SettingsUi.dp(this, 6), 0);
             filterRow.addView(chip, lp);
         }

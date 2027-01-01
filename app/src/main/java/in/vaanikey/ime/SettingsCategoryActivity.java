@@ -567,7 +567,7 @@ public class SettingsCategoryActivity extends Activity {
     }
 
     private void populateTextCorrection(LinearLayout body) {
-        body.addView(SettingsUi.groupHeader(this, "Corrections & shortcuts"));
+        body.addView(SettingsUi.groupHeader(this, "Corrections"));
         LinearLayout corrCard = SettingsUi.groupCard(this);
         corrCard.addView(SettingsUi.switchRow(this,
                 "Auto-capitalization",
@@ -575,25 +575,28 @@ public class SettingsCategoryActivity extends Activity {
                 prefs.isAutoCapitalize(), prefs::setAutoCapitalize));
         corrCard.addView(SettingsUi.fullDivider(this));
         corrCard.addView(SettingsUi.switchRow(this,
-                "Double-space period / purna viram",
+                "Double-space period",
                 "Double-tap spacebar to insert . or । followed by a space",
                 prefs.isDoubleSpacePeriod(), prefs::setDoubleSpacePeriod));
-        corrCard.addView(SettingsUi.fullDivider(this));
-        corrCard.addView(SettingsUi.switchRow(this,
-                "Auto-punctuation & capitalization (voice)",
+        body.addView(corrCard, SettingsUi.cardMargins(this));
+
+        body.addView(SettingsUi.groupHeader(this, "Voice formatting"));
+        LinearLayout voiceFmtCard = SettingsUi.groupCard(this);
+        voiceFmtCard.addView(SettingsUi.switchRow(this,
+                "Auto-punctuation & capitalization",
                 "Adds commas, ।, ?, and caps automatically with zero API cost",
                 prefs.isAutoPunctuation(), prefs::setAutoPunctuation));
-        corrCard.addView(SettingsUi.fullDivider(this));
-        corrCard.addView(SettingsUi.switchRow(this,
+        voiceFmtCard.addView(SettingsUi.fullDivider(this));
+        voiceFmtCard.addView(SettingsUi.switchRow(this,
                 "Clean fillers & accidental repeats",
                 "Removes 'umm'/'अम्म' and stutters while keeping 'धीरे धीरे', 'बार बार'",
                 prefs.isCleanFillers(), prefs::setCleanFillers));
-        corrCard.addView(SettingsUi.fullDivider(this));
-        corrCard.addView(SettingsUi.switchRow(this,
+        voiceFmtCard.addView(SettingsUi.fullDivider(this));
+        voiceFmtCard.addView(SettingsUi.switchRow(this,
                 "Smart spoken punctuation",
                 "Say 'comma'/'कॉमा', 'full stop'/'पूर्ण विराम', 'question mark', 'new line'",
                 prefs.isSmartPunctuation(), prefs::setSmartPunctuation));
-        body.addView(corrCard, SettingsUi.cardMargins(this));
+        body.addView(voiceFmtCard, SettingsUi.cardMargins(this));
     }
 
     private void populateVoice(LinearLayout body) {
@@ -802,6 +805,7 @@ public class SettingsCategoryActivity extends Activity {
 
         testPad = new EditText(this);
         testPad.setHint("Tap here to test VaaniKey keyboard & voice typing…");
+        testPad.setContentDescription("Keyboard and voice typing test box");
         testPad.setMinLines(4);
         testPad.setGravity(Gravity.TOP | Gravity.START);
         testPad.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);

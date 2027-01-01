@@ -48,6 +48,8 @@ public class AddLanguageActivity extends Activity {
         // Material 3 pill search bar
         EditText search = new EditText(this);
         search.setHint("Search language, script, or locale (e.g. Tamil, Arabic, fr)");
+        search.setContentDescription("Search languages");
+        search.setMinimumHeight(SettingsUi.dp(this, 48));
         search.setSingleLine(true);
         search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         search.setTextColor(t.textPrimary);

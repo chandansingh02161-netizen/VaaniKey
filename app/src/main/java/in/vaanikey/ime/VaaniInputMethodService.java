@@ -513,6 +513,11 @@ public class VaaniInputMethodService extends InputMethodService {
         boolean show = text != null && !text.trim().isEmpty();
         if (show) {
             toolbarVoiceStatus.setText(text);
+            toolbarVoiceStatus.setClickable(isErrorFallback);
+            toolbarVoiceStatus.setFocusable(true);
+            toolbarVoiceStatus.setContentDescription(isErrorFallback
+                    ? "Microphone unavailable. Double tap to open Popup Mic."
+                    : "Voice status: " + text);
             toolbarVoiceStatus.setTextColor(isErrorFallback ? palette.micActiveText : palette.keyText);
             toolbarVoiceStatus.setBackground(makeRoundedBg(
                     isErrorFallback ? palette.micActiveBg : palette.keyBg,
@@ -521,6 +526,7 @@ public class VaaniInputMethodService extends InputMethodService {
             toolbarVoiceStatus.setVisibility(View.VISIBLE);
         } else {
             toolbarVoiceStatus.setText("");
+            toolbarVoiceStatus.setClickable(false);
             toolbarVoiceStatus.setVisibility(View.GONE);
         }
         int iconVis = show ? View.GONE : View.VISIBLE;
@@ -847,20 +853,20 @@ public class VaaniInputMethodService extends InputMethodService {
                 eb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
                 eb.setPadding(0, 0, 0, 0);
                 eb.setMinimumWidth(0);
-                eb.setMinimumHeight(dp(44));
+                eb.setMinimumHeight(dp(48));
                 eb.setBackground(makeKeyBg(Color.TRANSPARENT, palette.keyPressedBg, palette.focusBorder, 10));
                 eb.setContentDescription(item.label);
                 eb.setOnClickListener(v -> {
                     prefs.recordRecentEmoji(item.glyph);
                     onCharKeyPressed(item.glyph);
                 });
-                curRow.addView(eb, new LinearLayout.LayoutParams(0, dp(44), 1f));
+                curRow.addView(eb, new LinearLayout.LayoutParams(0, dp(48), 1f));
             }
             int rem = items.size() % cols;
             if (rem != 0 && curRow != null) {
                 for (int j = rem; j < cols; j++) {
                     View spacer = new View(this);
-                    curRow.addView(spacer, new LinearLayout.LayoutParams(0, dp(44), 1f));
+                    curRow.addView(spacer, new LinearLayout.LayoutParams(0, dp(48), 1f));
                 }
             }
         }
@@ -871,7 +877,7 @@ public class VaaniInputMethodService extends InputMethodService {
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setPadding(0, dp(4), 0, 0);
-        Button abc = createKeyButton("ABC", true, 1.4f, dp(44), 15);
+        Button abc = createKeyButton("ABC", true, 1.4f, dp(48), 15);
         abc.setContentDescription("Back to letters keyboard");
         abc.setOnClickListener(v -> {
             emojiPanelVisible = false;
@@ -879,12 +885,12 @@ public class VaaniInputMethodService extends InputMethodService {
         });
         bottom.addView(abc);
 
-        Button space = createKeyButton("Space", false, 3.6f, dp(44), 14);
+        Button space = createKeyButton("Space", false, 3.6f, dp(48), 14);
         space.setContentDescription("Insert space");
         space.setOnClickListener(v -> onCharKeyPressed(" "));
         bottom.addView(space);
 
-        bottom.addView(buildBackspaceButton(1.4f, dp(44), 18));
+        bottom.addView(buildBackspaceButton(1.4f, dp(48), 18));
         emojiPanel.addView(bottom, matchWrap());
     }
 
@@ -896,7 +902,7 @@ public class VaaniInputMethodService extends InputMethodService {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         b.setPadding(0, 0, 0, 0);
         b.setMinimumWidth(0);
-        b.setMinimumHeight(dp(40));
+        b.setMinimumHeight(dp(46));
         b.setBackground(makeKeyBg(
                 sel ? palette.chipSelectedBg : Color.TRANSPARENT,
                 palette.keyPressedBg, palette.focusBorder, 14));
@@ -906,7 +912,7 @@ public class VaaniInputMethodService extends InputMethodService {
             activeEmojiCategory = id;
             rebuildEmojiPanel();
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(46), 1f);
         lp.setMargins(dp(2), 0, dp(2), 0);
         b.setLayoutParams(lp);
         return b;
@@ -934,8 +940,10 @@ public class VaaniInputMethodService extends InputMethodService {
         clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         clearBtn.setTextColor(palette.specialKeyText);
         clearBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 12));
-        clearBtn.setMinHeight(dp(36));
-        clearBtn.setPadding(dp(10), 0, dp(10), 0);
+        clearBtn.setMinHeight(dp(48));
+        clearBtn.setMinimumHeight(dp(48));
+        clearBtn.setContentDescription("Clear all unpinned clipboard clips");
+        clearBtn.setPadding(dp(12), 0, dp(12), 0);
         clearBtn.setOnClickListener(v -> {
             prefs.setClipboardHistory(ClipboardHistoryHelper.clearUnpinned(prefs.getClipboardHistory()));
             rebuildClipboardPanel();
@@ -984,35 +992,39 @@ public class VaaniInputMethodService extends InputMethodService {
                 });
                 row.addView(clipTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+                String clipPreview = ClipboardHistoryHelper.previewLabel(entry.text, 40);
                 Button pinBtn = new Button(this);
                 pinBtn.setAllCaps(false);
                 pinBtn.setText(entry.pinned ? "Unpin" : "Pin");
-                pinBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                pinBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 pinBtn.setTextColor(palette.specialKeyText);
                 pinBtn.setBackground(makeKeyBg(palette.specialKeyBg, palette.keyPressedBg, palette.keyBorder, 8));
-                pinBtn.setMinimumWidth(0);
-                pinBtn.setPadding(dp(8), 0, dp(8), 0);
+                pinBtn.setMinimumWidth(dp(48));
+                pinBtn.setMinimumHeight(dp(48));
+                pinBtn.setContentDescription((entry.pinned ? "Unpin clip: " : "Pin clip: ") + clipPreview);
+                pinBtn.setPadding(dp(10), 0, dp(10), 0);
                 pinBtn.setOnClickListener(v -> {
                     prefs.setClipboardHistory(ClipboardHistoryHelper.togglePin(prefs.getClipboardHistory(), entry.text));
                     rebuildClipboardPanel();
                 });
-                LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+                LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
                 pinLp.setMargins(dp(4), 0, dp(4), 0);
                 row.addView(pinBtn, pinLp);
 
                 Button delBtn = new Button(this);
                 delBtn.setAllCaps(false);
                 delBtn.setText("✕");
-                delBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                delBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
                 delBtn.setTextColor(palette.keyText);
                 delBtn.setBackground(makeKeyBg(palette.chipBg, palette.keyPressedBg, palette.keyBorder, 8));
-                delBtn.setMinimumWidth(dp(36));
-                delBtn.setContentDescription("Delete clip");
+                delBtn.setMinimumWidth(dp(48));
+                delBtn.setMinimumHeight(dp(48));
+                delBtn.setContentDescription("Delete clip: " + clipPreview);
                 delBtn.setOnClickListener(v -> {
                     prefs.setClipboardHistory(ClipboardHistoryHelper.deleteClip(prefs.getClipboardHistory(), entry.text));
                     rebuildClipboardPanel();
                 });
-                row.addView(delBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+                row.addView(delBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
                 list.addView(row, matchWrapWithMargins(0, 0, 0, dp(6)));
             }
@@ -1021,14 +1033,14 @@ public class VaaniInputMethodService extends InputMethodService {
         clipboardPanel.addView(sv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(190)));
 
-        Button backBtn = createKeyButton("ABC", true, 1f, dp(42), 14);
+        Button backBtn = createKeyButton("ABC", true, 1f, dp(48), 14);
         backBtn.setContentDescription("Back to keyboard");
         backBtn.setOnClickListener(v -> {
             clipboardPanelVisible = false;
             syncPanelVisibility();
         });
         clipboardPanel.addView(backBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
     }
 
     private void buildVoicePanel() {
@@ -1609,6 +1621,7 @@ public class VaaniInputMethodService extends InputMethodService {
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         heading.setTextColor(palette.secondaryText);
         heading.setPadding(dp(10), dp(4), dp(10), dp(8));
+        SettingsUi.setHeading(heading);
         container.addView(heading);
 
         List<String> enabled = prefs.getEnabledLanguages();
@@ -1626,7 +1639,8 @@ public class VaaniInputMethodService extends InputMethodService {
                     selected ? palette.chipSelectedBg : palette.keyBg,
                     palette.keyPressedBg, palette.keyBorder, 10));
             item.setPadding(dp(12), dp(8), dp(12), dp(8));
-            item.setMinimumHeight(dp(46));
+            item.setMinimumHeight(dp(48));
+            item.setContentDescription(lp.englishName + (selected ? ", selected" : ""));
             item.setOnClickListener(v -> {
                 dismissAltPopup();
                 switchLanguage(lp.id);
@@ -1642,7 +1656,8 @@ public class VaaniInputMethodService extends InputMethodService {
         manageBtn.setTypeface(Typeface.DEFAULT_BOLD);
         manageBtn.setTextColor(palette.accentText);
         manageBtn.setBackground(makeKeyBg(palette.accentBg, palette.keyPressedBg, palette.focusBorder, 10));
-        manageBtn.setMinimumHeight(dp(44));
+        manageBtn.setMinimumHeight(dp(48));
+        manageBtn.setContentDescription("Open language settings");
         manageBtn.setOnClickListener(v -> {
             dismissAltPopup();
             openActivity(LanguagesActivity.class);

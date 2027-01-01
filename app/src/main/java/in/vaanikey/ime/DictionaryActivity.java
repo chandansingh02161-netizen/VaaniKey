@@ -145,6 +145,7 @@ public class DictionaryActivity extends Activity {
         et.setTextColor(t.textPrimary);
         et.setHintTextColor(t.textSecondary);
         et.setMinHeight(SettingsUi.dp(this, 48));
+        et.setContentDescription(hint);
         et.setPadding(SettingsUi.dp(this, 14), SettingsUi.dp(this, 10),
                 SettingsUi.dp(this, 14), SettingsUi.dp(this, 10));
         et.setBackground(SettingsUi.roundedBox(this, t.pageBg, t.cardBorder, 14, 1));
@@ -189,6 +190,10 @@ public class DictionaryActivity extends Activity {
             tvSub.setTextColor(t.textSecondary);
             textCol.addView(tvSub);
 
+            textCol.setFocusable(true);
+            textCol.setMinimumHeight(SettingsUi.dp(this, 48));
+            textCol.setGravity(Gravity.CENTER_VERTICAL);
+            textCol.setContentDescription("Edit mapping " + v + " from " + k + ". Double tap to edit.");
             textCol.setOnClickListener(view -> showEditDialog(k, v));
             row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -196,11 +201,12 @@ public class DictionaryActivity extends Activity {
                 prefs.removeCustomWord(k);
                 refreshCustomList();
             });
-            del.setMinHeight(SettingsUi.dp(this, 40));
-            del.setMinimumHeight(SettingsUi.dp(this, 40));
-            del.setPadding(SettingsUi.dp(this, 12), 0, SettingsUi.dp(this, 12), 0);
+            del.setMinHeight(SettingsUi.dp(this, 48));
+            del.setMinimumHeight(SettingsUi.dp(this, 48));
+            del.setContentDescription("Delete mapping " + k + " to " + v);
+            del.setPadding(SettingsUi.dp(this, 14), 0, SettingsUi.dp(this, 14), 0);
             row.addView(del, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, SettingsUi.dp(this, 40)));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, SettingsUi.dp(this, 48)));
 
             customListContainer.addView(row, SettingsUi.matchWrap());
             shown++;
